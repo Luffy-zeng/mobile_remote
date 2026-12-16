@@ -18,6 +18,7 @@ internal static class PersonalSession
     {
         var opt = settings with { Pc = "", Phone = "", Room = host.Id };
         int rejected = 0;
+        int restartAttempts=0;
         bool relay = opt.Relay.Length > 0;
         if (opt.Internet && (relay || !host.HasInternet))
             throw new InvalidOperationException("请先用新版手机在局域网完成一次个人密码连接。");
@@ -37,14 +38,15 @@ internal static class PersonalSession
                 {
                     void Ready()
                     {
+                        restartAttempts=0;
                         // Renew outbound relay registration before its idle timeout.
                         ready = true;
                         if (relay) limit.CancelAfter(TimeSpan.FromSeconds(115));
-                        report("密码通道 · " + (opt.Internet ? "直连已就绪 · UDP 44230" : relay ? "中继在线" : "直连在线") +
+                        report("密码通道 · " + (opt.Internet ? (opt.Assist?.Seconds>0?"双向直连已就绪 · UDP 44230":"直连已就绪 · UDP 44230") : relay ? "中继在线" : "直连在线") +
                             (host.HasPhone ? "，等待已授权手机连接。" : "，首次连接请在此核对手机。"));
                     }
                     using var pipe = opt.Internet
-                        ? await InternetStream.Accept(host, opt.Direct ?? DirectRoute.Detect(opt.Local), Ready, ct)
+                        ? await InternetStream.Accept(host, opt.Direct ?? DirectRoute.Detect(opt.Local), Ready, ct, opt.Assist)
                         : await Session.Open(opt, Port, Ready, ct, trust);
                     joined = true;
                     limit.CancelAfter(TimeSpan.FromSeconds(12));
@@ -94,6 +96,14 @@ internal static class PersonalSession
                 {
                     if (!joined)
                     {
+                        // The previous QUIC endpoint can still be flushing its
+                        // authenticated close. Retry briefly before reporting a
+                        // port conflict, and never delay explicit cancellation.
+                        if(opt.Internet && !ready && restartAttempts<4){
+                            restartAttempts++;
+                            await Task.Delay(180*restartAttempts,cancel);
+                            continue;
+                        }
                         if (ready && e is OperationCanceledException) continue;
                         if (!relay && e is SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse })
                             throw new InvalidOperationException("密码端口 44229 已占用，请关闭重复的电脑端。");

@@ -12,6 +12,8 @@ namespace MyRemote;
 public partial class MainWindow : Window
 {
     CancellationTokenSource? active;
+    DesktopGuard? sharing;
+    bool awake;
     bool remote, personalMode, internet;
     PersonalHost? host;
     TaskCompletionSource<bool>? approval;
@@ -44,7 +46,7 @@ public partial class MainWindow : Window
         countdown.Tick += (_, _) => ShowRemaining();
         machine.Text = Environment.MachineName;
         adapters();
-        addresses.SelectionChanged+=(_,_)=>{if(internet && active==null)InternetGuide();};
+        addresses.SelectionChanged+=(_,_)=>{homeCode.Clear();if(internet && active==null)InternetGuide();};
         SwitchAuth(pairMode, null!);
         SourceInitialized += (_, _) =>
         {
@@ -76,12 +78,51 @@ public partial class MainWindow : Window
         if (msg == 0x312 && param == 1) { Stop(); handled = true; }
         return IntPtr.Zero;
     }
-    void SessionChanged(object sender, SessionSwitchEventArgs e) => Dispatcher.Invoke(InvalidateAuthorization);
+    void SessionChanged(object sender, SessionSwitchEventArgs e) => Dispatcher.Invoke(() =>
+    {
+        if (sharing != null && e.Reason is SessionSwitchReason.SessionLock or SessionSwitchReason.SessionUnlock)
+        {
+            sharing.SessionLock(e.Reason == SessionSwitchReason.SessionLock);
+            Desktop.SetWindowDisplayAffinity(handle, 1);
+            state.Text = "共享暂停";
+            detail.Text = sharing.Locked ? "电脑锁屏，画面和输入已暂停。" : "请在手机上点「继续远控」。";
+            return;
+        }
+        InvalidateAuthorization();
+    });
+    void ReleasePower()
+    {
+        if (awake) DesktopGuard.KeepAwake(false);
+        awake = false;
+    }
+    async Task<bool> ShareDesktop(Channel channel, int height, Action<string> report, CancellationToken cancel)
+    {
+        var guard = new DesktopGuard(DesktopGuard.OrdinaryDesktop);
+        await Dispatcher.InvokeAsync(() =>
+        {
+            cancel.ThrowIfCancellationRequested();
+            if (!guard.CanStream()) throw new InvalidOperationException("请先正常解锁电脑，再连接。");
+            sharing = guard;
+            awake = DesktopGuard.KeepAwake(true);
+        });
+        try { return await Session.StreamDesktop(channel, height, report, cancel, guard); }
+        finally
+        {
+            await Dispatcher.InvokeAsync(() =>
+            {
+                sharing = null;
+                ReleasePower();
+                if (guard.Locked || !DesktopGuard.OrdinaryDesktop()) InvalidateAuthorization();
+            });
+        }
+    }
     void InvalidateAuthorization()
     {
         Stop();
         if (passwordPanel.IsVisible) ClosePassword(this, null!);
         accessKey.Clear();
+        assistCode.Clear();
+        homeCode.Clear();
         wakeKey.Clear();
         if (active == null) Renew(this, null!);
     }
@@ -133,6 +174,7 @@ public partial class MainWindow : Window
     {
         approval?.TrySetResult(false);
         active?.Cancel();
+        ReleasePower();
         if (active != null) toggle.IsEnabled = false;
     }
     void Renew(object sender, RoutedEventArgs e)
@@ -185,7 +227,7 @@ public partial class MainWindow : Window
         if (active != null || host == null || !host.HasPhone) return;
         if (MessageBox.Show(this, "解除后，手机下次连接必须在这台电脑重新确认。", "解除手机授权",
             MessageBoxButton.OKCancel, MessageBoxImage.Warning) != MessageBoxResult.OK) return;
-        try { host.Revoke(); Renew(this,null!); detail.Text = "已解除手机授权。"; }
+        try { host.Revoke(); assistCode.Clear(); homeCode.Clear(); Renew(this,null!); detail.Text = "已解除手机授权。"; }
         catch { detail.Text = "无法更新本机授权记录。"; }
     }
     void RejectPhone(object sender, RoutedEventArgs e) => approval?.TrySetResult(false);
@@ -213,15 +255,27 @@ public partial class MainWindow : Window
     {
         if (hint != null) hint.Visibility = phone.Text.Length == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
+    void GenerateHomeCode(object sender, RoutedEventArgs e)
+    {
+        if(active!=null||!internet||host?.HasInternet!=true||addresses.SelectedItem is not Adapter a)return;
+        var secret=host.CopyInternetKey();
+        try{
+            homeCode.Text=ReturnPath.ComputerCode(secret,DirectRoute.Detect(a),DateTimeOffset.UtcNow.ToUnixTimeSeconds());
+            homeCode.Focus();homeCode.SelectAll();
+            detail.Text="请按 Ctrl+C，只贴到已绑定手机的「直连地址」并保存。10 分钟有效。";
+        }catch(InvalidOperationException ex){detail.Text=ex.Message;}
+        finally{CryptographicOperations.ZeroMemory(secret);}
+    }
     void InternetGuide()
     {
         bool known=host?.HasInternet==true;
         var route=addresses.SelectedItem is Adapter a ? DirectRoute.Detect(a) : null;
         internetState.Text=route?.Summary ?? "未找到家庭网络";
+        assistPanel.Visibility=known?Visibility.Visible:Visibility.Collapsed;
         internetHelp.Text= !known
             ? "两端设相同的自定义密码，在家用局域网个人密码连接一次，同步直连地址。"
             : route?.Advertise.Length>0
-                ? "首次升级请在家重连一次。仅允许 UDP 44230 到此电脑，点「跨网帮助」查看地址和设置。"
+                ? "手机接热点时保留 Wi-Fi。若连接超时，可在下方启用双向直连。"
                 : "如有公网 IPv4，请设置 UDP 44230 转发。在手机填公网地址。点「跨网帮助」查看详情。";
         if(active==null)toggle.Content=known?"开启互联网直连":"转到局域网绑定";
     }
@@ -250,7 +304,7 @@ public partial class MainWindow : Window
         if (internet) {
             InternetGuide();
             addressLabel.Text="家庭网卡  ·  仅监听所选网络";
-            detail.Text="不经过服务器或中继。离家前请用手机移动数据试连。";
+            detail.Text="不经过服务器或中继。可用手机流量或另一部手机的热点试连。";
             return;
         }
         addressLabel.Text = remote ? "中继地址  ·  域名:端口" : "电脑地址  ·  局域网或虚拟组网网卡";
@@ -283,7 +337,14 @@ public partial class MainWindow : Window
         if (remote && !Regex.IsMatch(access, "^[a-fA-F0-9]{64}$")) { detail.Text = "请填写服务器配置的 64 位中继访问密钥。"; return; }
         if (wake.Length != 0 && wake.Equals(access, StringComparison.OrdinalIgnoreCase)) { detail.Text = "唤醒密钥与中继密钥必须分开生成。"; return; }
         if (wake != "" && !Regex.IsMatch(wake, "^[a-fA-F0-9]{64}$")) { detail.Text = "唤醒桥密钥应为 64 位十六进制字符。"; return; }
-        var opts = new Options(local, pc, phone.Text, endpoint, id, wake, access){Internet=internet};
+        ReturnPath? assist=null;
+        if(internet&&!string.IsNullOrWhiteSpace(assistCode.Text)){
+            byte[] key=host!.CopyInternetKey();
+            try {assist=ReturnPath.Parse(assistCode.Text.Trim(),key,DirectRoute.Detect(local),DateTimeOffset.UtcNow.ToUnixTimeSeconds());}
+            catch(InvalidOperationException ex){detail.Text=ex.Message;return;}
+            finally{CryptographicOperations.ZeroMemory(key);}
+        }
+        var opts = new Options(local, pc, phone.Text, endpoint, id, wake, access){Internet=internet,Assist=assist};
         using var current = new CancellationTokenSource();
         active = current;
         form.IsEnabled = refresh.IsEnabled = personal.IsEnabled = false;
@@ -297,6 +358,12 @@ public partial class MainWindow : Window
             void Report(string text) => Dispatcher.BeginInvoke(() =>
             {
                 if (current != active || current.IsCancellationRequested) return;
+                if (text.StartsWith("共享暂停"))
+                {
+                    state.Text = "共享暂停";
+                    dot.Fill = Ink("#E99428");
+                    Desktop.SetWindowDisplayAffinity(handle, 1);
+                }
                 detail.Text = text;
                 if (text.StartsWith("密码通道"))
                 {
@@ -320,7 +387,9 @@ public partial class MainWindow : Window
                 }
                 if (text.StartsWith("已授权") || text.StartsWith("正在共享"))
                 {
+                    if (sharing?.CanStream() != true) return;
                     countdown.Stop();
+                    detail.Text += awake ? " · 已阻止自动睡眠" : " · 系统未接受防睡眠请求";
                     state.Text = "共享中";
                     dot.Fill = Ink("#16AC86");
                     phone.Clear();
@@ -331,8 +400,8 @@ public partial class MainWindow : Window
             });
             await Task.Run(() => personalMode
                 ? PersonalSession.Run(opts, host!, PersonalPassword.Local, Report,
-                    (value, token) => Dispatcher.InvokeAsync(() => ConfirmPhone(value,token)).Task.Unwrap(), current.Token)
-                : Session.Start(opts, Report, current.Token));
+                    (value, token) => Dispatcher.InvokeAsync(() => ConfirmPhone(value,token)).Task.Unwrap(), current.Token, ShareDesktop)
+                : Session.Start(opts, Report, current.Token, ShareDesktop));
             detail.Text = "手机已断开，配对码已更新。";
         }
         catch (Exception ex)

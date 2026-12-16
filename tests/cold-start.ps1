@@ -1,7 +1,7 @@
 # Disposable emulator only, default password and an unbound test app.
 param([Parameter(Mandatory)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
       [int]$RelayPort=0,[switch]$Internet,[switch]$Measure,[ValidateRange(0,150)][int]$WaitSeconds=0,
-      [ValidateSet(1080,1440)][int]$InternetHeight=1080,[switch]$Delayed,[switch]$Cellular)
+      [ValidateSet(1080,1440)][int]$InternetHeight=1080,[switch]$Delayed,[switch]$Cellular,[switch]$CheckLock)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 if((adb -s $Serial shell wm size) -notmatch '1080x2280' -or (adb -s $Serial shell wm density) -notmatch '420') {
@@ -12,20 +12,30 @@ if($Internet -and $RelayPort){throw 'Select one route'}
 if($Delayed -and !$Internet){throw 'Delay applies to internet tests only'}
 if($Cellular -and !$Internet){throw 'Cellular selection requires the Internet tab'}
 $mode=if($Delayed){'android-delayed'}elseif($Internet){'android-internet'}elseif($RelayPort){'android-relay'}else{'android-direct'}
+$flag="$pwd\.work\test.lock"
+if($CheckLock){
+    if(!$Internet -or $Delayed -or (Test-Path $flag)){throw 'Use -Internet without delay on an idle test host'}
+    $mode='android-lock'
+}
 $log="$pwd\.work\cold-$mode"
 $accept="$pwd\.work\personal.accept"
 function Get-MirrorPage {
     # Activity transitions can temporarily leave the accessibility root null.
-    for($attempt=1;$attempt -le 4;$attempt++){
-        try {
-            adb -s $Serial shell rm -f /sdcard/myremote-cold.xml
-            adb -s $Serial shell uiautomator dump /sdcard/myremote-cold.xml 2>$null | Out-Null
-            $view=(adb -s $Serial shell cat /sdcard/myremote-cold.xml 2>$null) -join ''
-            if($view -and $view.Contains('package="'+$package+'"')){return $view}
-        } finally {adb -s $Serial shell rm -f /sdcard/myremote-cold.xml}
+    for($attempt=1;$attempt -le 5;$attempt++){
+        $dump=(adb -s $Serial exec-out uiautomator dump /dev/tty 2>$null) -join ''
+        if($dump -match '(?s)<hierarchy .*</hierarchy>'){
+            $currentView=$Matches[0]
+            if($currentView.Contains('package="'+$package+'"')){return $currentView}
+            # First launch in immersive mode may show Android's own tutorial.
+            [xml]$system=$currentView
+            $confirm=$system.SelectSingleNode('//node[(@text="Got it" or @text="GOT IT" or @text="知道了" or contains(@resource-id,"immersive_cling_positive"))]')
+            if($confirm -and (adb -s $Serial shell dumpsys window | Select-String "mCurrentFocus=.*ImmersiveModeConfirmation")){
+                Invoke-TestTap $currentView $confirm.text
+            }
+        }
         Start-Sleep -Milliseconds 450
     }
-    throw 'Could not read the foreground test app'
+    throw "Could not read the foreground test app at $((Get-PSCallStack)[1].ScriptLineNumber)"
 }
 function Wait-TestMessage([string]$Pattern){
     $attempts=if($Internet){300}else{120}
@@ -44,6 +54,19 @@ function Invoke-TestTap($View,[string]$Label){
     if(!$e){throw "Missing $Label"}
     $b=[regex]::Matches($e.bounds,'\d+')
     adb -s $Serial shell input tap ([int]$b[0].Value+45) ([int]$b[1].Value+45)
+}
+function Show-ConnectionPanel {
+    adb -s $Serial shell input swipe 538 65 538 370 240
+    Start-Sleep -Milliseconds 300
+    $view=Get-MirrorPage
+    if(!$view.Contains('text="断开"')){throw 'Could not unfold connection panel'}
+    return $view
+}
+function Stop-TestVideo {
+    adb -s $Serial shell "input tap 605 1078; sleep 0.7"
+    $view=Get-MirrorPage
+    if(!$view.Contains('text="断开"')){$view=Show-ConnectionPanel}
+    Invoke-TestTap $view '断开'
 }
 function Start-TestPhone {
     adb -s $Serial shell am start -W "$package/cn.myremote.MainActivity" | Out-Null
@@ -96,7 +119,9 @@ try {
     Set-Content -LiteralPath $accept -Value $code -Encoding ascii
     Wait-TestMessage 'VIDEO 1' | Out-Null
     Start-Sleep -Seconds 2
-    if(!(Get-MirrorPage).Contains(' fps')){throw 'No rendering on first session'}
+    $hidden=Get-MirrorPage
+    if($hidden.Contains('text="断开"') -or $hidden.Contains('退格')){throw 'Remote bars not folded by default'}
+    if(!(Show-ConnectionPanel).Contains(' fps')){throw 'No rendering on first session'}
     adb -s $Serial shell "input tap 605 1078; sleep 0.7; am force-stop $package"
     if(adb -s $Serial shell pidof $package){throw 'Phone process survived force-stop'}
     Wait-TestMessage 'END 1[\s\S]*READY'|Out-Null
@@ -130,7 +155,7 @@ try {
     }else{Invoke-TestTap $page $action}
     Wait-TestMessage 'VIDEO 2'|Out-Null
     Start-Sleep -Seconds 2
-    $view=Get-MirrorPage
+    $view=Show-ConnectionPanel
     if(!$view.Contains(' fps')){throw 'No rendering on cold start'}
     if($Cellular -and !$view.Contains('移动直连')){throw 'Mobile network not used'}
     if ($Measure){
@@ -147,7 +172,7 @@ try {
         }elseif($Internet){$lines|Set-Content "docs/decode-direct14-$height.csv"}
         $lines | ForEach-Object {$row=$_ -split ','; 1000*$row[1]/[double]$row[2]} | Measure-Object -Average -Minimum -Maximum | Format-List Count,Average,Minimum,Maximum
     }
-    adb -s $Serial shell "input tap 605 1078; sleep 0.7; input tap 979 123"
+    Stop-TestVideo
     Wait-TestMessage 'END 2[\s\S]*READY'|Out-Null
     adb -s $Serial shell "am force-stop $package"
     Start-TestPhone|Out-Null
@@ -155,17 +180,36 @@ try {
     Wait-TestMessage 'VIDEO 3'|Out-Null
     Start-Sleep -Seconds 2
     if($Cellular){
-        $regular=Get-MirrorPage
+        $regular=Show-ConnectionPanel
         if(!$regular.Contains('直连') -or $regular.Contains('移动直连')){throw 'Mobile preference persisted'}
         Write-Output 'PASS one-session cellular consent and return to default route'
     }
-    adb -s $Serial shell "input tap 605 1078; sleep 0.7; input tap 979 123"
+    if($CheckLock){
+        Set-Content -LiteralPath $flag -Value 'simulate'
+        Wait-TestMessage 'LOCKED'|Out-Null
+        Start-Sleep -Seconds 1
+        $locked=Get-MirrorPage
+        if(!$locked.Contains('电脑已锁屏') -or !$locked.Contains('text="断开"') -or $locked.Contains('继续远控')){throw 'Missing protected lock state'}
+        adb -s $Serial shell "input tap 540 1140; input swipe 540 2210 540 1700 180"
+        if((Get-MirrorPage).Contains('键盘')){throw 'Toolbar exposed while locked'}
+        Remove-Item -LiteralPath $flag
+        Wait-TestMessage 'UNLOCKED'|Out-Null
+        Start-Sleep -Seconds 1
+        if(!(Get-MirrorPage).Contains('继续远控') -or (Get-Content "$log.log" -Raw) -match 'RESUMED'){throw 'Missing explicit resume'}
+        adb -s $Serial shell input tap 540 1140
+        Wait-TestMessage 'RESUMED'|Out-Null
+        Start-Sleep -Seconds 2
+        if(!(Show-ConnectionPanel).Contains(' fps')){throw 'No frames after unlock'}
+        Write-Output 'PASS locked status, blocked input, explicit resume and fresh decoder'
+    }
+    Stop-TestVideo
     if(!$p.WaitForExit(6000) -or $p.ExitCode){throw 'Host did not shut down cleanly'}
     Get-Content "$log.log" | Where-Object {$_ -notmatch '^(ID|CHECK|FPS)'}
     Get-Content "$log.log" | Where-Object {$_ -match '^FPS '} | ForEach-Object {[int]($_ -split ' ')[1]} | Measure-Object -Average -Minimum -Maximum | Format-List Count,Average,Minimum,Maximum
     Write-Output "PASS $mode checked approval, rendered video, touch, force-stop and new process without approval or codes"
 } finally {
     adb -s $Serial shell "setprop log.tag.MyRemotePerf '$original'"
+    if($CheckLock -and (Test-Path $flag)){Remove-Item -LiteralPath $flag}
     if(Test-Path $accept){Remove-Item -LiteralPath $accept}
     if(!$p.HasExited){$p.Kill()}
 }

@@ -10,15 +10,15 @@ import java.util.concurrent.atomic.AtomicInteger;
 // record encryption are still mandatory before any frame or control message.
 final class InternetLink extends InputStream implements Channel.Link {
     static {System.loadLibrary("mrnet");}
-    private static native int open(Context application,byte[] secret,byte[] addresses);
+    private static native int open(Context application,byte[] secret,byte[] addresses,byte[] local);
     private static native int status(int id);
     private static native int transfer(int id,byte[] bytes,int from,int len,int timeout);
     private static native void stop(int id);
 
     private final AtomicInteger id;
     private volatile int timeout=12000;
-    InternetLink(Context ctx,byte[] secret,byte[] addresses) throws IOException {
-        int handle=open(ctx.getApplicationContext(),secret,addresses);
+    InternetLink(Context ctx,byte[] secret,byte[] addresses,byte[] local) throws IOException {
+        int handle=open(ctx.getApplicationContext(),secret,addresses,local);
         if(handle==0)throw new DirectPath.Failure("无法启动直连，请核对地址并更新两端");
         id=new AtomicInteger(handle);
     }

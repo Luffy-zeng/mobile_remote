@@ -34,6 +34,7 @@ internal record Adapter(string Name, IPAddress IP, string Mac, string Broadcast)
 internal record Options(Adapter Local, string Pc, string Phone, string Relay, string Room, string WakeKey, string AccessKey)
 {
     public bool Internet { get; init; }
+    public ReturnPath? Assist { get; init; }
     public DirectRoute? Direct { get; init; }
     public override string ToString() => "My Remote session";
 }
@@ -42,8 +43,8 @@ internal static class Session
     public const int Port = 44228;
     public static readonly TimeSpan ResumeWindow = TimeSpan.FromMinutes(2);
     internal delegate Task<bool> Share(Channel channel, int height, Action<string> report, CancellationToken cancel);
-    public static Task Start(Options opt, Action<string> report, CancellationToken cancel) =>
-        Run(opt, report, cancel, PersonalPassword.Local, StreamDesktop, ResumeWindow);
+    public static Task Start(Options opt, Action<string> report, CancellationToken cancel, Share? share = null) =>
+        Run(opt, report, cancel, PersonalPassword.Local, share ?? StreamDesktop, ResumeWindow);
 
     // The listener is scoped to one explicit approval. Only an authenticated stream
     // that actually lost its transport may open a bounded recovery window.
@@ -208,16 +209,21 @@ internal static class Session
         if (ok[0] != 1) throw new IOException("中继房间不可用");
     }
 
-    internal static Task<bool> StreamDesktop(Channel channel, int height, Action<string> report, CancellationToken cancel)
+    internal static Task<bool> StreamDesktop(Channel channel, int height, Action<string> report, CancellationToken cancel) =>
+        StreamDesktop(channel, height, report, cancel, new DesktopGuard(DesktopGuard.OrdinaryDesktop));
+
+    internal static Task<bool> StreamDesktop(Channel channel, int height, Action<string> report, CancellationToken cancel,
+        DesktopGuard guard)
     {
         int w = Desktop.GetSystemMetrics(0), h = Desktop.GetSystemMetrics(1);
         return StreamFrames(channel, height, report, cancel, Desktop.Apply,
             (push, ct) => Video.Run(height, w, h, false, push, ct, channel.Internet),
-            () => Desktop.GetSystemMetrics(0) == w && Desktop.GetSystemMetrics(1) == h);
+            () => Desktop.GetSystemMetrics(0) == w && Desktop.GetSystemMetrics(1) == h, guard);
     }
 
     internal static async Task<bool> StreamFrames(Channel channel, int height, Action<string> report, CancellationToken cancel,
-        Action<byte[]> apply, Func<Func<byte[],string,Task>, CancellationToken, Task> produce, Func<bool> validScreen)
+        Action<byte[]> apply, Func<Func<byte[],string,Task>, CancellationToken, Task> produce, Func<bool> validScreen,
+        DesktopGuard? guard = null)
     {
         using var live = CancellationTokenSource.CreateLinkedTokenSource(cancel);
         var ct = live.Token;
@@ -238,12 +244,14 @@ internal static class Session
                 if (msg is [17]) return;
                 if (msg[0] == 16 && msg.Length == 9)
                     Interlocked.Exchange(ref stamp, BinaryPrimitives.ReadInt64BigEndian(msg.AsSpan(1)));
+                else if (guard != null) guard.Command(msg, apply);
                 else apply(msg);
             }
         }
         var input = ReadCommands();
-        var video = produce(async (frame, codec) =>
+        async Task Push(byte[] frame, string codec)
         {
+            if (guard?.CanStream() == false) throw new OperationCanceledException();
             byte[] data = new byte[8 + frame.Length];
             BinaryPrimitives.WriteInt64BigEndian(data, Interlocked.Read(ref stamp));
             frame.CopyTo(data, 8);
@@ -263,7 +271,45 @@ internal static class Session
                 if (!validScreen())
                     throw new IOException("屏幕尺寸已改变。");
             }
-        }, ct);
+        }
+        async Task SendVideo()
+        {
+            if (guard == null) { await produce(Push, ct); return; }
+            int previous = -1;
+            while (true)
+            {
+                ct.ThrowIfCancellationRequested();
+                using var encoder = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                if (!guard.Begin(encoder))
+                {
+                    var status = guard.Status();
+                    if (status == null) continue;
+                    if (previous != status[0])
+                    {
+                        report(status[0] == 0 ? "共享暂停 · 电脑锁屏或处于安全桌面，已停止采集和输入。" :
+                            "共享暂停 · 请在手机上点「继续远控」。");
+                        previous = status[0];
+                    }
+                    using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
+                    deadline.CancelAfter(4000);
+                    await channel.Send(18, status, deadline.Token);
+                    await Task.Delay(500, ct);
+                    continue;
+                }
+                previous = -1;
+                count = 0;
+                clock.Restart();
+                try
+                {
+                    await produce(Push, encoder.Token);
+                    if (guard.CanStream()) return;
+                }
+                catch (Exception e) when ((e is IOException or OperationCanceledException) &&
+                    !ct.IsCancellationRequested && !guard.CanStream()) { }
+                finally { guard.End(); }
+            }
+        }
+        var video = SendVideo();
         var done = await Task.WhenAny(input, video);
         await live.CancelAsync();
         try { await Task.WhenAll(input, video); } catch { /* propagate the initial failure below */ }

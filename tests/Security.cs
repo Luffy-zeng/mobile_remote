@@ -18,8 +18,78 @@ internal static class Security
     }
     static bool Listening() => System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
         .GetActiveTcpListeners().Any(e => e.Address.Equals(IPAddress.Loopback) && e.Port == Session.Port);
+    static void CheckDesktop()
+    {
+        bool safe=true;
+        int inputs=0;
+        var guard=new DesktopGuard(()=>safe);
+        using var capture=new CancellationTokenSource();
+        if(!guard.Begin(capture))throw new Exception("Ordinary desktop rejected");
+        void Input()=>guard.Command([11],_=>inputs++);
+        void Resume(byte[] status)=>guard.Command([19,..status[1..]],_=>throw new Exception("Unfiltered control"));
+        Input();
+        guard.SessionLock(true);
+        guard.End();
+        Input();
+        if(!capture.IsCancellationRequested || guard.Status() is not [0] || inputs!=1)
+            throw new Exception("Lock failed to stop capture or input");
+        guard.SessionLock(false);
+        var stale=guard.Status()!;
+        if(stale.Length!=17||stale[0]!=1)throw new Exception("No challenge");
+        safe=false;
+        Resume(stale);
+        if(guard.Status() is not [0])throw new Exception("Protected desktop exposed");
+        safe=true;
+        var current=guard.Status()!;
+        Resume(stale);
+        Input();
+        if(guard.CanStream()||inputs!=1)throw new Exception("Reused or queued input");
+        Resume(current);
+        Input();
+        if(!guard.CanStream()||inputs!=2)throw new Exception("No authorized resume");
+        Console.WriteLine("PASS lock, secure desktop, encoder stop, blocked input, stale resume rejection");
+    }
+
+    static async Task CheckAddresses()
+    {
+        const long now=1800000000;
+        var pc=IPAddress.Parse("2606:4700:4700::1111");
+        var mobile=IPAddress.Parse("2001:4860:4860::8888");
+        var route=new DirectRoute([pc],[pc]);
+        var key=Enumerable.Range(0,64).Select(i=>(byte)i).ToArray();
+        var code=ReturnPath.ComputerCode(key,route,now);
+        string sdk=File.Exists(".tools/android-35/android.jar")?".tools/android-35/android.jar":
+            Path.Combine(Environment.GetEnvironmentVariable("ANDROID_HOME")!,"platforms/android-35/android.jar");
+        var info=new System.Diagnostics.ProcessStartInfo("java"){
+            UseShellExecute=false,CreateNoWindow=true,RedirectStandardOutput=true,
+            ArgumentList={"-cp",".work/probe;"+sdk,"cn.myremote.AddressCodeProbe",code}
+        };
+        using var process=System.Diagnostics.Process.Start(info)!;
+        var hints=(await process.StandardOutput.ReadToEndAsync()).Split(['\r','\n'],StringSplitOptions.RemoveEmptyEntries);
+        await process.WaitForExitAsync();
+        if(process.ExitCode!=0||hints.Length!=4||!ReturnPath.Parse(hints[0],key,route,now).Phone.Equals(mobile))
+            throw new Exception("Address exchange failed");
+        void Reject(string token,DirectRoute target,long time)
+        {
+            try {ReturnPath.Parse(token,key,target,time);throw new Exception("Invalid phone code accepted");}
+            catch(InvalidOperationException){}
+        }
+        foreach(var invalid in hints.Skip(1))Reject(invalid,route,now);
+        var first=hints[0];
+        Reject(first[..8]+(first[8]=='A'?'B':'A')+first[9..],route,now);
+        Reject(first,route,now+ReturnPath.Ttl);
+        Reject(first,route,now-121);
+        Reject(first,new DirectRoute([],[]),now);
+        Reject(code,route,now);
+        key[0]^=1;
+        Reject(first,route,now);
+        Console.WriteLine("PASS Windows/Android address exchange, expiry, pairing, address mismatch and tamper rejection");
+    }
+
     public static async Task<int> Run()
     {
+        CheckDesktop();
+        await CheckAddresses();
         foreach (var ip in new[]{"0.0.0.0","127.0.0.1","100.64.1.1","100.127.255.254","169.254.0.1","172.28.0.1",
             "10.3.2.1","192.168.1.1","192.0.2.1","198.51.100.42","203.0.113.7","2001:db8::1","::1","fc00::2","fe80::2","ff02::1"})
             if(DirectRoute.Global(IPAddress.Parse(ip)))throw new Exception("Non-public address selected");

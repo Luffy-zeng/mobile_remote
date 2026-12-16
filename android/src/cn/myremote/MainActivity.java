@@ -52,7 +52,7 @@ public final class MainActivity extends Ui {
     private TextView local, relay, small, high, code, hostLabel, status, wake;
     private boolean online, qhd, personalMode;
     private boolean internet;
-    private TextView internetTab, internetInfo, directHost;
+    private TextView internetTab, internetInfo, directHost, twoWay;
     private LinearLayout routeActions;
     private TextView pairTab, personalTab, pcLabel, connectButton, change, instruction;
     private SharedPreferences prefs;
@@ -119,7 +119,12 @@ public final class MainActivity extends Ui {
         directHost=button("直连地址 · 自动",BLUE,CLOUD,v->editHost());
         cell(routeActions,directHost,-1,1);
         routeActions.addView(new View(this),dp(7),1);
-        cell(routeActions,button("用移动数据直连",BLUE,MUTED,v->confirmMobile()),-1,1);
+        twoWay=button("双向直连码",BLUE,CLOUD,v->returnCode());
+        cell(routeActions,twoWay,-1,1);
+        if(hasDataSim()){
+            routeActions.addView(new View(this),dp(7),1);
+            cell(routeActions,button("用移动数据直连",BLUE,MUTED,v->confirmMobile()),-1,1);
+        }
         address=add(card,field("",255,false),46,7);
         room=add(card,field("电脑端的 10 位房间号",32,false),46,8);
         pcLabel=add(card,label("电脑配对码",14,INK,true),-2,14);
@@ -149,7 +154,7 @@ public final class MainActivity extends Ui {
         catch(Exception ex){status.setText("保存的地址已失效，请重新保存");}
         LinearLayout panel=stack(false);
         panel.setPadding(dp(22),dp(14),dp(22),dp(8));
-        add(panel,label("一般留空即可。地址变化或使用公网 IPv4 转发时，填自家公网 IP 或 DDNS 域名，不填端口。仅填写域名时需要系统 DNS 解析。",14,SUB,false),-2,0);
+        add(panel,label("电脑地址变化时粘贴已绑定电脑生成的 MRH- 地址码。也可填写自家公网 IP 或 DDNS 域名，不填端口。使用热点双向直连时请选择自动地址或地址码。",14,SUB,false),-2,0);
         add(panel,input,48,10);
         AlertDialog dialog=new AlertDialog.Builder(this).setTitle("直连地址 · UDP 44230")
             .setView(panel).setPositiveButton("保存",null).setNegativeButton("取消",null)
@@ -158,13 +163,67 @@ public final class MainActivity extends Ui {
         dialog.show();
         dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->input.setText(""));
         dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
-            String value=input.getText().toString().trim();
+          String value=input.getText().toString().trim();
+          if(value.startsWith("MRH-")){
+              try{
+                  PersonalIdentity.updateHome(prefs,value);
+                  dialog.dismiss();internetMode();status.setText("已核验并更新电脑地址，可生成双向直连码。");
+              }catch(Exception ex){input.setError("地址码无效或过期，请从已绑定电脑重新生成。");}
+              return;
+          }
             if(!DirectPath.valid(value)){input.setError("只填公网地址或域名");return;}
             try{
                 PersonalIdentity.overrideHost(prefs,value);
                 dialog.dismiss();internetMode();
             }catch(Exception ex){input.setError("保存失败，请重新绑定");}
         });
+    }
+    private boolean hasDataSim(){
+        try{
+            android.telephony.TelephonyManager t=getSystemService(android.telephony.TelephonyManager.class);
+            if(t==null)return false;
+            for(int i=0;i<t.getPhoneCount();i++)
+                if(t.getSimState(i)!=android.telephony.TelephonyManager.SIM_STATE_ABSENT)return true;
+            return false;
+        }catch(RuntimeException unavailable){return true;}
+    }
+    private void returnCode(){
+        if(!internet||!bound()||invitation!=null)return;
+        twoWay.setEnabled(false);
+        new Thread(()->{
+            try{
+                String code=ReturnPath.create(prefs,getSystemService(android.net.ConnectivityManager.class));
+                runOnUiThread(()->{if(!isFinishing()&&!isDestroyed()&&hasWindowFocus()&&internet&&bound())showReturnCode(code);});
+            }catch(DirectPath.Failure e){runOnUiThread(()->{status.setText(e.getMessage());toast(e.getMessage());});}
+            catch(Exception e){runOnUiThread(()->status.setText("未能生成双向码，请检查绑定和系统网络。"));}
+            finally{runOnUiThread(()->twoWay.setEnabled(true));}
+        },"return-address").start();
+    }
+    private void showReturnCode(String code){
+        try{
+            refreshInternetHint();
+            LinearLayout panel=stack(false);
+            panel.setPadding(dp(22),dp(12),dp(22),dp(8));
+            add(panel,label("把下方加密码粘贴到已绑定电脑的「互联网 → 双向直连」，开启通道后回到这里点「通过互联网连接」。\n\n可以用自己的微信文件传输助手转发。12 小时内有效，热点或地址改变后需更新。",14,SUB,false),-2,0);
+            TextView value=label(code,14,BLUE,false);
+            value.setTypeface(Typeface.MONOSPACE);
+            add(panel,value,-2,12);
+            AlertDialog dialog=new AlertDialog.Builder(this).setTitle("双向直连码").setView(panel)
+                .setPositiveButton("复制加密码",(d,w)->{
+                    ClipData clip=ClipData.newPlainText("My Remote",code);
+                    if(android.os.Build.VERSION.SDK_INT>=33){
+                        android.os.PersistableBundle extras=new android.os.PersistableBundle();
+                        extras.putBoolean("android.content.extra.IS_SENSITIVE",true);
+                        clip.getDescription().setExtras(extras);
+                    }
+                    getSystemService(android.content.ClipboardManager.class).setPrimaryClip(clip);
+                    toast("已复制，请仅粘贴到已绑定的电脑");
+                }).setNegativeButton("完成",null)
+                .setNeutralButton("停用双向",(d,w)->{prefs.edit().remove(ReturnPath.UNTIL).apply();refreshInternetHint();})
+                .create();
+            protect(dialog.getWindow(),panel);
+            dialog.show();
+        }catch(RuntimeException e){status.setText("未能显示双向码，请重新进入互联网模式。");}
     }
     private void confirmMobile(){
         if(!internet||!bound()||invitation!=null)return;
@@ -175,9 +234,10 @@ public final class MainActivity extends Ui {
     }
     private void connectionHelp(String reason,boolean mobile){
         AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("检查直连网络")
-            .setMessage(reason+"\n\n移动数据需能到达电脑的 IPv6。使用 VPN 时，请检查该 VPN 是否支持 IPv6 和 UDP，或在允许时仅为 My Remote 选择移动数据。\n\n如果家中路由器有公网 IPv4，可转发 UDP 44230，并填写家庭公网地址。")
+            .setMessage(reason+"\n\n连接另一部手机的热点时，请保留 Wi-Fi。两端都有 IPv6 但连接超时，可在手机生成「双向直连码」，在电脑上启用双向直连。\n\n使用 VPN 时请检查它是否支持 IPv6 和 UDP。有家庭公网 IPv4 时也可转发 UDP 44230 并填写地址。")
             .setNegativeButton("关闭",null).setNeutralButton("直连地址",(d,w)->editHost());
-        if(!mobile)dialog.setPositiveButton("用移动数据",(d,w)->confirmMobile());
+        if(!mobile&&!hasDataSim())dialog.setPositiveButton("双向直连码",(d,w)->returnCode());
+        else if(!mobile)dialog.setPositiveButton("用移动数据",(d,w)->confirmMobile());
         else dialog.setPositiveButton("网络设置",(d,w)->{
             try{startActivity(new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS));}
             catch(ActivityNotFoundException|SecurityException unsupported){toast("请在系统设置中检查移动网络和 VPN");}
@@ -186,7 +246,7 @@ public final class MainActivity extends Ui {
     }
     private void networkHelp(){
         new AlertDialog.Builder(this).setTitle("只用自家网络直连")
-            .setMessage("在家设置相同的自定义密码，用「个人密码连接 → 局域网」连一次。手机会加密保存电脑同步的公网地址。\n\n断开后电脑关闭局域网通道，再开启「互联网」直连。点电脑「跨网帮助」查看所选网卡与 UDP 44230 入站设置。\n\n使用 VPN 时，主按钮跟随系统网络。如果 VPN 不支持 IPv6，可在允许时点「用移动数据直连」。家庭地址仍需能从所选网络访问。")
+            .setMessage("在家设置相同的自定义密码，用「个人密码连接 → 局域网」连一次。手机会加密保存电脑同步的公网地址。\n\n断开后电脑关闭局域网通道，再开启「互联网」直连。点电脑「跨网帮助」查看所选网卡与 UDP 44230 入站设置。\n\n使用 VPN 时，主按钮跟随系统网络。连接其他手机的热点时请保留 Wi-Fi。普通直连超时可尝试双向直连码。家庭地址仍需能从所选网络访问。")
             .setPositiveButton("知道了",null).show();
     }
     private void method(boolean personal){
@@ -272,7 +332,8 @@ public final class MainActivity extends Ui {
         String network=current==null?"正在等待网络":
             (vpn?"当前使用 VPN":isCellular()?"移动数据":"当前网络")+
             (DirectPath.hasIPv6(manager,current)?" · 检测到 IPv6":" · IPv6 待试连");
-        internetInfo.setText(network+"\n"+(vpn?"下方主按钮跟随 VPN。也可单独选择移动数据。":"点击连接将实测家庭地址，请确认电脑在等待直连。"));
+        internetInfo.setText(network+"\n"+(vpn?"主按钮跟随 VPN，请确认支持 IPv6 和 UDP。":
+            ReturnPath.enabled(prefs)?"双向模式已启用，热点地址改变后需更新双向码。":"用其他手机的热点请保持 Wi-Fi，超时可试双向直连。"));
     }
     @Override protected void onResume(){super.onResume();updateRecovery();refreshInternetHint();}
     @Override protected void onDestroy(){
@@ -376,7 +437,7 @@ public final class MainActivity extends Ui {
         internetInfo.setText(bound()?"手机直接连接家中电脑，无服务器、无中继。请确认电脑显示「等待直连」。"
             :"两端设置相同的自定义密码，在家用新版局域网个人密码连接一次。");
         refreshInternetHint();
-        status.setText(bound()?"无服务器、无中继 · 离家前请用移动数据试连":"出厂密码无法用于互联网连接");
+        status.setText(bound()?"无服务器、无中继 · 可使用其他手机的热点":"出厂密码无法用于互联网连接");
         connectButton.setText(bound()?"通过互联网连接":"转到局域网绑定");
     }
     private void quality(boolean highRes){ qhd=highRes; choose(small,high,qhd,false); }

@@ -11,6 +11,7 @@ final class Decoder implements Closeable {
     private final MediaCodec codec;
     private final MediaCodec.BufferInfo info=new MediaCodec.BufferInfo();
     private long nextPresentation;
+    private final boolean internet;
     private static final String AVC="video/avc";
 
     // An access unit starts at offset 9, following type and the echoed timestamp.
@@ -29,7 +30,8 @@ final class Decoder implements Closeable {
         throw new IOException("缺少 H.264 配置，请检查编码器");
     }
 
-    Decoder(byte[] first,int height,Surface surface,android.os.Handler ui,Runnable rendered) throws Exception {
+    Decoder(byte[] first,int height,Surface surface,android.os.Handler ui,Runnable rendered,boolean internet) throws Exception {
+        this.internet=internet;
         MediaFormat fmt=MediaFormat.createVideoFormat(AVC,height*16/9,height);
         fmt.setByteBuffer("csd-0",parameter(first,7));
         fmt.setByteBuffer("csd-1",parameter(first,8));
@@ -45,7 +47,9 @@ final class Decoder implements Closeable {
         } catch(Exception ex){ codec.release(); throw ex; }
     }
 
-    // Keep H.264 reference pictures, but submit only the freshest available output.
+    // On a WAN multiple decoder outputs may become available in the same poll.
+    // Preserve a short burst at display cadence, with a hard scheduling ceiling
+    // so that older pictures never accumulate into a seconds-long input delay.
     void drain(){
         int latest=-1;
         while(true){
@@ -53,6 +57,14 @@ final class Decoder implements Closeable {
             if(index==MediaCodec.INFO_TRY_AGAIN_LATER) break;
             if(index>=0) {
                 if(info.size==0){ codec.releaseOutputBuffer(index,false);continue; }
+                if(internet){
+                    long now=System.nanoTime();
+                    if(nextPresentation<now-16000000L)nextPresentation=now+10000000L;
+                    long present=Math.min(now+44000000L,Math.max(now+2000000L,nextPresentation));
+                    codec.releaseOutputBuffer(index,present);
+                    nextPresentation=present+16666667L;
+                    continue;
+                }
                 if(latest>=0)codec.releaseOutputBuffer(latest,false);
                 latest=index;
             }

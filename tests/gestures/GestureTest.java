@@ -41,6 +41,14 @@ public final class GestureTest extends Instrumentation implements Touch.Target {
         SurfaceView image=new SurfaceView(getTargetContext());
         touch=new Touch(view,image,1080,this);
         view.layout(0,0,1000,1000);start=SystemClock.uptimeMillis();
+        if(Math.abs(image.getScaleY()-1)>.01f||Math.abs(image.getScaleX()-16f/9)>.01f)
+            throw new AssertionError("Default cover");
+        view.layout(0,0,2300,1000);
+        if(Math.abs(image.getScaleX()-1)>.01f||image.getScaleY()<1.29f)
+            throw new AssertionError("Landscape cover");
+        view.layout(0,0,1000,1000);touch.setFill(false);
+        if(Math.abs(image.getScaleX()-1)>.01f||Math.abs(image.getScaleY()-9f/16)>.01f)
+            throw new AssertionError("Original aspect ratio");
         send(0,0,500);send(1,50,500);
         send(0,0,500);send(2,50,800);send(1,100,800);
         send(0,0,500);send(1,ViewConfiguration.getLongPressTimeout()+30,500);

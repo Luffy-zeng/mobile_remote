@@ -21,6 +21,10 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     private boolean started;
     private volatile boolean closed, ready;
     private volatile long ping;
+    private volatile boolean paused;
+    private volatile int generation;
+    private byte[] resumeRequest;
+    private static final byte[] RESET=new byte[0];
     private long lastStamp, window;
     private int frames;
     private volatile int height;
@@ -33,6 +37,8 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     private boolean resuming;
     private volatile boolean recoverable, graceful;
     private LinearLayout toolbar, compose;
+    private FoldPanel upper,lower;
+    private TextView fitButton;
     private EditText editor;
     private SurfaceView screen;
     private static final int BG=0xff101c31;
@@ -49,14 +55,16 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         resuming=invitation.ticket!=null;
         height=invitation.qhd?1440:1080;
-        LinearLayout root=stack(false); root.setBackgroundColor(Color.BLACK);
-        LinearLayout top=add(root,stack(true),43,0); top.setBackgroundColor(BG);
+        FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
+        LinearLayout header=stack(false),footer=stack(false);
+        header.setBackgroundColor(BG);footer.setBackgroundColor(BG);
+        LinearLayout top=add(header,stack(true),46,0); top.setBackgroundColor(BG);
         top.setPadding(dp(13),0,dp(6),0);
         stats=label("正在连接…",13,WHITE,false);
         cell(top,stats,-1,1);
         top.addView(button("断开",0xffff9a9c,BG,v->end("已停止共享")),dp(59),dp(40));
         FrameLayout stage=new FrameLayout(this);
-        root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
+        root.addView(stage,new FrameLayout.LayoutParams(-1,-1));
         screen=new SurfaceView(this);
         screen.setSecure(true);
         screen.getHolder().setFixedSize(height*16/9,height);
@@ -67,7 +75,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
         stage.addView(hint,new FrameLayout.LayoutParams(-1,-1));
         gestures=new Touch(stage,screen,height,this);
         screen.getHolder().addCallback(this);
-        compose=add(root,stack(true),54,0);compose.setBackgroundColor(BG);
+        compose=add(footer,stack(true),54,0);compose.setBackgroundColor(BG);
         compose.setPadding(dp(6),0,dp(4),0);
         editor=field("输入文字后发送到电脑",1024,false);
         editor.setInputType(InputType.TYPE_CLASS_TEXT);
@@ -76,19 +84,64 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
         cell(compose,editor,42,1);
         compose.addView(button("发送",WHITE,BLUE,v->sendText()),dp(60),dp(42));
         compose.setVisibility(View.GONE);
-        toolbar=add(root,stack(true),52,0);toolbar.setBackgroundColor(BG);
+        toolbar=add(footer,stack(true),52,0);toolbar.setBackgroundColor(BG);
         cell(toolbar,button("键盘",WHITE,BG,v->keyboard()),-1,1);
         cell(toolbar,button("退格",WHITE,BG,v->click(14)),-1,1);
         cell(toolbar,button("回车",WHITE,BG,v->click(15)),-1,1);
-        cell(toolbar,button("复位",WHITE,BG,v->gestures.reset()),-1,1);
-        cell(toolbar,button("手势",WHITE,BG,v->toast("单指滑动移动鼠标，点按左键。长按或双指轻点右键。双指缩放、平移，左右边缘内滑切换工具栏。")),-1,1);
-        content(root,true);
+        fitButton=button("完整",0xff8de7cd,BG,v->{gestures.setFill(!gestures.filling());updateFit();});
+        cell(toolbar,fitButton,-1,1);
+        cell(toolbar,button("复位",WHITE,BG,v->{gestures.reset();updateFit();}),-1,1);
+        cell(toolbar,button("手势",WHITE,BG,v->toast("顶部下滑看状态，底部上滑打开工具。双指缩放、平移，点「完整」看全桌面。单击左键，长按或双指轻点右键。")),-1,1);
+        upper=new FoldPanel(this,true,header,null);
+        lower=new FoldPanel(this,false,footer,()->{if(compose.getVisibility()==View.VISIBLE)keyboard();});
+        root.addView(upper,new FrameLayout.LayoutParams(-1,-2,Gravity.TOP));
+        root.addView(lower,new FrameLayout.LayoutParams(-1,-2,Gravity.BOTTOM));
+        protect(getWindow(),root);
+        if(Build.VERSION.SDK_INT>=28){
+            WindowManager.LayoutParams p=getWindow().getAttributes();
+            p.layoutInDisplayCutoutMode=Build.VERSION.SDK_INT>=30?WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_ALWAYS:
+                WindowManager.LayoutParams.LAYOUT_IN_DISPLAY_CUTOUT_MODE_SHORT_EDGES;
+            getWindow().setAttributes(p);
+        }
+        if(Build.VERSION.SDK_INT>=30){
+            getWindow().setDecorFitsSystemWindows(false);
+            root.setOnApplyWindowInsetsListener((v,win)->{
+                Insets safe=win.getInsets(WindowInsets.Type.displayCutout()|WindowInsets.Type.systemBars());
+                int ime=win.getInsets(WindowInsets.Type.ime()).bottom;
+                header.setPadding(safe.left,safe.top,safe.right,0);
+                footer.setPadding(safe.left,0,safe.right,Math.max(0,safe.bottom-ime));
+                FrameLayout.LayoutParams p=(FrameLayout.LayoutParams)lower.getLayoutParams();
+                if(p.bottomMargin!=ime){p.bottomMargin=ime;lower.setLayoutParams(p);}
+                return win;
+            });
+        }
+        setContentView(root);
+        upper.hold(true);upper.setOpen(true);
+        immersive();
     }
+    private void immersive(){
+        if(Build.VERSION.SDK_INT>=30){
+            WindowInsetsController controller=getWindow().getInsetsController();
+            if(controller!=null){
+                controller.setSystemBarsBehavior(WindowInsetsController.BEHAVIOR_SHOW_TRANSIENT_BARS_BY_SWIPE);
+                controller.hide(WindowInsets.Type.systemBars());
+            }
+        }else getWindow().getDecorView().setSystemUiVisibility(View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY|
+            View.SYSTEM_UI_FLAG_FULLSCREEN|View.SYSTEM_UI_FLAG_HIDE_NAVIGATION|View.SYSTEM_UI_FLAG_LAYOUT_STABLE|
+            View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN|View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION);
+    }
+    @Override public void onWindowFocusChanged(boolean focus){
+        super.onWindowFocusChanged(focus);
+        if(focus&&compose!=null&&compose.getVisibility()!=View.VISIBLE)immersive();
+    }
+    @Override public void updateFit(){fitButton.setText(gestures.filling()?"完整":"铺满");}
     private void keyboard(){
         InputMethodManager ime=getSystemService(InputMethodManager.class);
         if(compose.getVisibility()==View.VISIBLE){
             ime.hideSoftInputFromWindow(editor.getWindowToken(),0); compose.setVisibility(View.GONE);
+            lower.hold(false);immersive();
         } else {
+            lower.hold(true);
             compose.setVisibility(View.VISIBLE); editor.requestFocus();
             editor.post(()->ime.showSoftInput(editor,InputMethodManager.SHOW_IMPLICIT));
         }
@@ -100,15 +153,14 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
         editor.setText("");
     }
     @Override public void edge(){
-        if(compose.getVisibility()==View.VISIBLE)keyboard();
-        toolbar.setVisibility(toolbar.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);
+        lower.setOpen(!lower.opened());
     }
     @Override public void click(int kind){ offer(new byte[]{(byte)kind}); }
     @Override public void move(int x,int y){
         offer(ByteBuffer.allocate(5).put((byte)10).putShort((short)x).putShort((short)y).array());
     }
     private void offer(byte[] msg){
-        if(ready&&!events.offer(msg)) finishSession("网络阻塞，已停止控制",true);
+        if(ready&&!paused&&!events.offer(msg)) finishSession("网络阻塞，已停止控制",true);
     }
     private void sendEvents(){
         try {
@@ -120,7 +172,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                     next=now+500;
                 }
                 byte[] msg=events.poll(Math.max(1,next-SystemClock.elapsedRealtime()),TimeUnit.MILLISECONDS);
-                if(!closed && msg!=null)channel.send(msg);
+                if(!closed && msg!=null && (!paused||msg[0]==19))channel.send(msg);
             }
             if(graceful)channel.send(new byte[]{17});
         } catch(Exception e){ ui.post(()->finishSession("网络连接中断",true)); }
@@ -151,27 +203,81 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     private void play(Surface surface){
         try {
             android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
-            byte[] frame=video.take();
-            try(Decoder decoder=new Decoder(frame,height,surface,ui,this::frameRendered)){
-                while(!closed){
-                    long time=ByteBuffer.wrap(frame,1,8).getLong();
-                    if(time!=0&&time!=lastStamp){ping=SystemClock.elapsedRealtime()-time; lastStamp=time;}
-                    decoder.feed(frame);
-                    // A network gap should not leave an already decoded picture
-                    // waiting for the next packet. Bound polling even on outages.
-                    if(invitation.internet){
-                        for(int i=0;i<8;i++){
-                            frame=video.poll(4,TimeUnit.MILLISECONDS);
-                            if(frame!=null)break;
-                            decoder.drain();
+            int cycle=0;
+            while(!closed){
+                byte[] frame=video.take();
+                if(frame==RESET){cycle=generation;continue;}
+                final int session=cycle;
+                try(Decoder decoder=new Decoder(frame,height,surface,ui,()->{
+                    if(session==generation&&!paused)frameRendered();
+                },invitation.internet)){
+                    while(!closed && frame!=RESET){
+                        long time=ByteBuffer.wrap(frame,1,8).getLong();
+                        if(time!=0&&time!=lastStamp){ping=SystemClock.elapsedRealtime()-time; lastStamp=time;}
+                        decoder.feed(frame);
+                        // A network gap should not leave an already decoded picture
+                        // waiting for the next packet. Bound polling even on outages.
+                        if(invitation.internet){
+                            for(int i=0;i<8;i++){
+                                frame=video.poll(4,TimeUnit.MILLISECONDS);
+                                if(frame!=null)break;
+                                decoder.drain();
+                            }
+                            if(frame!=null)continue;
                         }
-                        if(frame!=null)continue;
+                        frame=video.take();
                     }
-                    frame=video.take();
+                    cycle=generation;
                 }
             }
         } catch(InterruptedException ignored){Thread.currentThread().interrupt();}
           catch(Exception ex){ui.post(()->end("解码失败，请检查画质和设备的 H.264 支持"));}
+    }
+    private void pauseDesktop(byte[] status){
+        if(!paused){
+            paused=true;
+            ready=false;
+            generation++;
+            events.clear();
+            video.clear();
+            video.offer(RESET);
+            waitingForIdr=false;
+        }
+        ui.post(()->{
+            if(closed||!paused)return;
+            ui.removeCallbacks(metrics);
+            frames=0;
+            ready=false;
+            if(compose.getVisibility()==View.VISIBLE)keyboard();
+            editor.setText("");
+            lower.setOpen(false);
+            lower.setVisibility(View.GONE);
+            upper.hold(true);
+            upper.setOpen(true);
+            stats.setText("共享已暂停");
+            hint.setBackgroundColor(BG);
+            hint.setVisibility(View.VISIBLE);
+            if(status[1]==0){
+                resumeRequest=null;
+                hint.setOnClickListener(null);
+                hint.setClickable(true);
+                hint.setText("电脑已锁屏或切换到安全桌面\n\n画面和输入已暂停，请在电脑上正常解锁");
+            }else{
+                if(java.util.Arrays.equals(resumeRequest,status))return;
+                resumeRequest=status;
+                hint.setText("电脑已解锁\n\n点此继续远控");
+                hint.setOnClickListener(v->{
+                    if(!paused||resumeRequest!=status)return;
+                    byte[] request=java.util.Arrays.copyOfRange(status,1,status.length);
+                    request[0]=19;
+                    if(events.offer(request)){
+                        hint.setText("正在恢复桌面…");
+                        hint.setOnClickListener(null);
+                        hint.setClickable(true);
+                    }
+                });
+            }
+        });
     }
     private void viewSession(){
         String reason="连接已结束，请重新配对";
@@ -206,6 +312,14 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                             boolean vpn=DirectPath.vpn(cm,net);
                             if(closed)return;
                             byte[] targets=DirectPath.resolve(route,manual,DirectPath.hasIPv6(cm,net),mobile==null?null:net);
+                            byte[] local=null;
+                            if(mobile==null&&!vpn&&manual.isEmpty()&&ReturnPath.enabled(prefs)){
+                                try{
+                                    byte[] pc=ReturnPath.computer(route);
+                                    byte[] src=ReturnPath.phone(cm,net,pc);
+                                    local=src;
+                                }catch(DirectPath.Failure unavailable){ /* Keep the regular candidates. */ }
+                            }
                             boolean v6Only=!DirectPath.hasV4(targets);
                             // Allow addresses and routes to settle after Wi-Fi is turned off.
                             // A missing Android address or route is never a hard rejection.
@@ -213,9 +327,10 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                                 Thread.sleep(250);
                             if(closed)return;
                             ui.post(()->hint.setText((mobile!=null?"移动数据":vpn?"系统 VPN":"系统网络")+" · 正在直连家庭电脑…"));
-                            try{channel.connect(new InternetLink(this,secret,targets));}
+                            try{channel.connect(new InternetLink(this,secret,targets,local));}
                             catch(DirectPath.Failure failure){
                                 if(!failure.networkHelp)throw failure;
+                                if(local!=null)throw new DirectPath.Failure("双向直连超时。更换热点或地址变化后，请生成新的双向码并在电脑更新。",true);
                                 throw DirectPath.failed(mobile!=null,vpn,v6Only,DirectPath.sourceAvailable(targets));
                             }
                             ui.post(()->hint.setText("直连已建立，正在核验密码和设备签名…"));
@@ -283,7 +398,13 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
             while(!closed){
                 byte[] frame=channel.receive();
                 if(frame.length==1&&frame[0]==17){reason="电脑已停止共享";recoverable=false;return;}
+                if((frame.length==2&&frame[0]==18&&frame[1]==0)||
+                   (frame.length==18&&frame[0]==18&&frame[1]==1)){
+                    pauseDesktop(frame);
+                    continue;
+                }
                 if(frame[0]!=5||frame.length<14){recoverable=false;throw new IOException();}
+                paused=false;
                 enqueueFrame(frame);
             }
         } catch(Channel.IdentityMismatch ex){reason="电脑身份或 ID 不匹配，已拒绝连接。请先核实电脑。";}
@@ -328,6 +449,11 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     private void frameRendered(){
         if(closed)return;
         if(!ready){
+            resumeRequest=null;
+            hint.setOnClickListener(null);
+            lower.setVisibility(View.VISIBLE);
+            ui.removeCallbacks(metrics);
+            upper.hold(false);upper.setOpen(false);lower.setOpen(false);immersive();
             ready=true; hint.setVisibility(View.GONE); window=SystemClock.elapsedRealtime();
             stats.setText("已连接  ·  "+height+"p");
             ui.postDelayed(metrics,1000);
@@ -336,7 +462,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     }
     private final Runnable metrics=new Runnable(){
         public void run(){
-            if(closed)return;
+            if(closed||paused)return;
             long now=SystemClock.elapsedRealtime();
             int fps=Math.round(1000f*frames/(now-window));
             stats.setText((mobile!=null?"移动直连  ":invitation.internet?"直连  ":"")+height+"p  ·  "+fps+" fps  ·  "+ping+" ms");
@@ -390,6 +516,8 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     }
     @Override public void onBackPressed(){
         if(compose.getVisibility()==View.VISIBLE)keyboard();
+        else if(upper.opened()&&ready)upper.setOpen(false);
+        else if(lower.opened())lower.setOpen(false);
         else end("已主动断开");
     }
 }

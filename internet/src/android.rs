@@ -3,7 +3,7 @@ use jni_sys::{JNIEnv, jclass, jint, jobject, jbyteArray, JavaVM, JNI_OK};
 use std::ptr::null_mut;
 
 #[no_mangle]
-unsafe extern "system" fn Java_cn_myremote_InternetLink_open(env:*mut JNIEnv,_:jclass,ctx:jobject,data:jbyteArray,addresses:jbyteArray)->jint {
+unsafe extern "system" fn Java_cn_myremote_InternetLink_open(env:*mut JNIEnv,_:jclass,ctx:jobject,data:jbyteArray,addresses:jbyteArray,local:jbyteArray)->jint {
     static INIT: OnceLock<bool>=OnceLock::new();
     let j=&**env;
     if addresses.is_null()||data.is_null()||ctx.is_null()||(j.GetArrayLength.unwrap())(env,data)!=64 {return 0}
@@ -23,7 +23,13 @@ unsafe extern "system" fn Java_cn_myremote_InternetLink_open(env:*mut JNIEnv,_:j
     let mut raw=vec![0u8;count as usize];
     (j.GetByteArrayRegion.unwrap())(env,addresses,0,count,raw.as_mut_ptr().cast());
     if (j.ExceptionCheck.unwrap())(env)!=0{return 0}
-    start(&secret,false,&raw)
+    if local.is_null(){return start(&secret,false,&raw)}
+    if (j.GetArrayLength.unwrap())(env,local)!=16{return 0}
+    let mut addr=[0u8;16];
+    (j.GetByteArrayRegion.unwrap())(env,local,0,16,addr.as_mut_ptr().cast());
+    if (j.ExceptionCheck.unwrap())(env)!=0{return 0}
+    let Some(bind)=public_v6(&addr) else{return 0};
+    start_with_path(&secret,false,&raw,Some((bind,0)))
 }
 #[no_mangle]
 extern "system" fn Java_cn_myremote_InternetLink_status(_: *mut JNIEnv,_:jclass,id:jint)->jint{mr_status(id)}

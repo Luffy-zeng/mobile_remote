@@ -13,7 +13,8 @@ internal static class PersonalTests
     {
         bool emulator = mode.StartsWith("android");
         bool delayed = mode=="android-delayed";
-        bool wan = mode=="android-internet" || delayed;
+        bool pauseTest = mode=="android-lock";
+        bool wan = mode=="android-internet" || delayed || pauseTest;
         using var localDone = new CancellationTokenSource();
         string name = Path.GetFullPath($".work/personal-test-{Guid.NewGuid():N}");
         string profile = name + ".bin", secret = name + ".pw";
@@ -60,9 +61,22 @@ internal static class PersonalTests
         {
             int n=++allowed;
             Console.WriteLine($"SESSION {n} {height}");
-            int frames=0,inputs=0;
+            int frames=0,inputs=0,starts=0;
+            DesktopGuard? guard=pauseTest&&n==3?new DesktopGuard(()=>true):null;
+            async Task SimulateLock()
+            {
+                if(guard==null)return;
+                while(!File.Exists(".work/test.lock"))await Task.Delay(100,ct);
+                guard.SessionLock(true);
+                Console.WriteLine("LOCKED");
+                while(File.Exists(".work/test.lock"))await Task.Delay(100,ct);
+                guard.SessionLock(false);
+                Console.WriteLine("UNLOCKED");
+            }
+            var simulate=SimulateLock();
             async Task Source(Func<byte[],string,Task> push,CancellationToken token)
             {
+                starts++;
                 if(!emulator){
                     await push([0,0,0,1,9],"test");
                     await Task.Delay(Timeout.Infinite, token);
@@ -73,13 +87,19 @@ internal static class PersonalTests
                         if(n>1 && channel.Internet?.Direct!=true)throw new Exception("Expected direct-only QUIC");
                         Console.WriteLine("PATH "+(channel.Internet==null?"LAN":"DIRECT"));
                     }
+                    if(starts==2 && guard!=null){
+                        Console.WriteLine("RESUMED");
+                        starts++;
+                    }
                     if(++frames==60)Console.WriteLine($"VIDEO {n}");
                 },token,channel.Internet);
             }
             bool lost=await Session.StreamFrames(channel,height,report,ct,msg=>{
                 if(msg is not [11]) throw new InvalidDataException();
                 inputs++;
-            },Source,()=>true);
+            },Source,()=>true,guard);
+            await simulate;
+            if(guard!=null && (starts!=3 || inputs!=1))throw new Exception("Unexpected input or encoder count");
             if(inputs<1|| (emulator && frames<60)) throw new Exception("Missing video or touch input");
             Console.WriteLine($"END {n} frames={frames} taps={inputs} dropped={lost}");
             ++ended;

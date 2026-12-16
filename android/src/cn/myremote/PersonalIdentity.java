@@ -34,14 +34,28 @@ final class PersonalIdentity {
         if(!internet)save.putBoolean("useRelay",relay).putString(relay?"personalRelay":"personalIP",address);
         if(route!=null){
             if(internet||relay||!(route.length==65 || ((route.length==66||route.length==82||route.length==98)&&route[65]==2))||route[0]!=7)throw new GeneralSecurityException();
-            Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
-            cipher.init(Cipher.ENCRYPT_MODE,Wake.key(ROUTE_KEY));
-            cipher.updateAAD(pin.getBytes(StandardCharsets.US_ASCII));
-            byte[] sealed=cipher.doFinal(route,1,route.length-1);
-            byte[] blob=ByteBuffer.allocate(12+sealed.length).put(cipher.getIV()).put(sealed).array();
-            save.putString("route",Base64.encodeToString(blob,Base64.NO_WRAP));
+            save.putString("route",sealRoute(pin,route,1)).remove("returnPathUntil");
         }
         if(!save.commit())throw new IOException("无法保存电脑身份");
+    }
+    private static String sealRoute(String pin,byte[] route,int offset)throws Exception{
+        Cipher cipher=Cipher.getInstance("AES/GCM/NoPadding");
+        cipher.init(Cipher.ENCRYPT_MODE,Wake.key(ROUTE_KEY));
+        cipher.updateAAD(pin.getBytes(StandardCharsets.US_ASCII));
+        byte[] sealed=cipher.doFinal(route,offset,route.length-offset);
+        byte[] blob=ByteBuffer.allocate(12+sealed.length).put(cipher.getIV()).put(sealed).array();
+        return Base64.encodeToString(blob,Base64.NO_WRAP);
+    }
+    static void updateHome(SharedPreferences prefs,String code)throws Exception{
+        String pin=prefs.getString("pcPin","");
+        byte[] route=loadRoute(prefs,pin);
+        try{
+            byte[] next=ReturnPath.update(code,route,System.currentTimeMillis()/1000);
+            try{
+                if(!prefs.edit().putString("route",sealRoute(pin,next,0)).remove("directHost")
+                    .remove("returnPathUntil").commit())throw new IOException();
+            }finally{java.util.Arrays.fill(next,(byte)0);}
+        }finally{java.util.Arrays.fill(route,(byte)0);}
     }
     static byte[] loadRoute(SharedPreferences prefs,String pin) throws Exception {
         byte[] blob=Base64.decode(prefs.getString("route",""),Base64.NO_WRAP);
@@ -78,6 +92,6 @@ final class PersonalIdentity {
     }
     static void forget(SharedPreferences prefs){
         prefs.edit().remove("pcPin").remove("personalRelay").remove("personalIP").remove("useRelay")
-            .remove("useInternet").remove("route").remove("directHost").remove("wake").apply();
+            .remove("useInternet").remove("route").remove("directHost").remove("wake").remove("returnPathUntil").apply();
     }
 }

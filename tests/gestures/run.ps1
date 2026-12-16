@@ -9,7 +9,7 @@ if (!(Test-Path $tools)) {$tools = "$env:ANDROID_HOME\build-tools\35.0.0"}
 $folder = "$pwd\.work\gestures"
 New-Item -ItemType Directory -Path "$folder\classes" -Force | Out-Null
 & "$tools\aapt2.exe" link -I $jar --manifest tests\gestures\AndroidManifest.xml -o "$folder\test.apk"
-javac --release 8 -encoding UTF-8 -Xlint:-options -cp $jar -d "$folder\classes" tests\gestures\GestureTest.java android\src\cn\myremote\Touch.java android\src\cn\myremote\Channel.java android\src\cn\myremote\Wake.java android\src\cn\myremote\PersonalPassword.java android\src\cn\myremote\PersonalIdentity.java android\src\cn\myremote\DirectPath.java android\src\cn\myremote\CellularRoute.java
+javac --release 8 -encoding UTF-8 -Xlint:-options -cp $jar -d "$folder\classes" tests\gestures\GestureTest.java android\src\cn\myremote\Touch.java android\src\cn\myremote\Channel.java android\src\cn\myremote\Wake.java android\src\cn\myremote\PersonalPassword.java android\src\cn\myremote\PersonalIdentity.java android\src\cn\myremote\DirectPath.java android\src\cn\myremote\CellularRoute.java android\src\cn\myremote\ReturnPath.java
 if($LASTEXITCODE){throw 'Gesture test compilation failed'}
 jar cf "$folder\test.jar" -C "$folder\classes" .
 java -cp "$tools\lib\d8.jar" com.android.tools.r8.D8 --min-api 26 --lib $jar --output $folder "$folder\test.jar"

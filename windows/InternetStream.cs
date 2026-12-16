@@ -48,6 +48,8 @@ internal sealed class InternetStream : Stream
         [DllImport("kernel32.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
         private static extern IntPtr LoadLibraryExW(string path,IntPtr file,uint flags);
         [DllImport(Module)] internal static extern int mr_host([In] byte[] key,int n,[In] byte[] targets,int size);
+        [DllImport(Module)] internal static extern int mr_assisted([In] byte[] key,int n,[In] byte[] targets,int size,
+            [In] byte[] phone,int len,int seconds);
         [DllImport(Module)] internal static extern int mr_status(int id);
         [DllImport(Module)] internal static extern int mr_direct(int id);
         [DllImport(Module)] internal static extern void mr_stop(int id);
@@ -58,14 +60,18 @@ internal sealed class InternetStream : Stream
     int id;
     InternetStream(int handle) => id = handle;
     public bool Direct => Native.mr_direct(Volatile.Read(ref id)) == 1;
-    public static async Task<Session.Pipe> Accept(PersonalHost host, DirectRoute route, Action ready, CancellationToken ct)
+    public static async Task<Session.Pipe> Accept(PersonalHost host, DirectRoute route, Action ready, CancellationToken ct, ReturnPath? assist=null)
     {
         ct.ThrowIfCancellationRequested();
         var bind=DirectRoute.Pack(route.Bind);
         if(bind.Length==0)throw new InvalidOperationException("网卡不可用，请重新选择家庭网卡。");
         var key=host.CopyInternetKey();
         int handle;
-        try {handle=Native.mr_host(key,key.Length,bind,bind.Length);}
+        try {
+            int seconds=assist?.Seconds??0;
+            handle=seconds>0 ? Native.mr_assisted(key,key.Length,bind,bind.Length,assist!.Phone.GetAddressBytes(),16,seconds)
+                : Native.mr_host(key,key.Length,bind,bind.Length);
+        }
         finally {CryptographicOperations.ZeroMemory(key);}
         if(handle<=0) throw new IOException();
         var transport = new InternetStream(handle);

@@ -39,9 +39,28 @@ async fn accept(ep:&Endpoint, peer:EndpointId, l:&Link) -> Result<Connection,i32
         }
     }
 }
-async fn session(ep:&Endpoint, peer:EndpointId, addresses:&[SocketAddr], host:bool, l:&Link) -> Result<(),i32>{
+// A paired phone has explicitly supplied a short-lived return address. Both
+// parties send from their real QUIC sockets. The phone still initiates the
+// only data stream. No remote discovery, forwarding or anonymous listener.
+async fn prepare_path(ep:&Endpoint, peer:EndpointId, assist:Option<(SocketAddr,u32)>) {
+    if let Some((addr,seconds))=assist {
+        let until=tokio::time::Instant::now()+Duration::from_secs(seconds as u64);
+        while tokio::time::Instant::now()<until {
+            let target=EndpointAddr::new(peer).with_ip_addr(addr);
+            // Only a connection attempt. This ALPN cannot open a desktop session.
+            if let Ok(Ok(c))=timeout(Duration::from_millis(240),
+                ep.connect(target,b"my-remote/path/1")).await {c.close(0u32.into(),b"");}
+            tokio::time::sleep(Duration::from_secs(6)).await;
+        }
+    }
+    std::future::pending::<()>().await
+}
+async fn session(ep:&Endpoint, peer:EndpointId, addresses:&[SocketAddr], host:bool, l:&Link,assist:Option<(SocketAddr,u32)>) -> Result<(),i32>{
     let connection=if host {
-        accept(ep,peer,l).await?
+        tokio::select! {
+            c=accept(ep,peer,l)=>c?,
+            _=prepare_path(ep,peer,assist)=>return Err(-3)
+        }
     } else {
         let mut target=EndpointAddr::new(peer);
         for addr in addresses {target=target.with_ip_addr(*addr);}
@@ -86,7 +105,7 @@ fn addresses(raw:&[u8])->Option<Vec<SocketAddr>> {
     Some(out)
 }
 
-async fn run(l:Arc<Link>, host:bool, key:SecretKey, peer:EndpointId, targets:Vec<SocketAddr>) {
+async fn run(l:Arc<Link>, host:bool, key:SecretKey, peer:EndpointId, targets:Vec<SocketAddr>,assist:Option<(SocketAddr,u32)>) {
     // No relay, address lookup, discovery publishing or automatic router mapping.
     // Bounded unacknowledged data limits video backlog when the uplink slows.
     let config=iroh::endpoint::QuicTransportConfig::builder().send_window(256*1024).build();
@@ -102,13 +121,25 @@ async fn run(l:Arc<Link>, host:bool, key:SecretKey, peer:EndpointId, targets:Vec
                 Ok(b)=>b,Err(_)=>{l.status.store(-1,Release);return;}
             };
         }
+    } else if let Some((local,_))=assist {
+        // Explicit source and stable port only for the opted-in phone. No ALPN
+        // is registered: incoming handshakes cannot create an application stream.
+        builder=builder.clear_ip_transports();
+        builder=match builder.bind_addr(local) {
+            Ok(b)=>b,Err(_)=>{l.status.store(-1,Release);return;}
+        };
+        if targets.iter().any(SocketAddr::is_ipv4) {
+            builder=match builder.bind_addr(SocketAddr::from(([0,0,0,0],0))) {
+                Ok(b)=>b,Err(_)=>{l.status.store(-1,Release);return;}
+            };
+        }
     }
     let ep=tokio::select!{
         _=l.stop.notified()=>return,
         b=builder.bind()=>match b{Ok(v)=>v,Err(_)=>{l.status.store(-1,Release);return;}}
     };
     let result=tokio::select!{
-        r=session(&ep,peer,&targets,host,&l)=>r.err().unwrap_or(-5),
+        r=session(&ep,peer,&targets,host,&l,assist)=>r.err().unwrap_or(-5),
         _=l.stop.notified()=>{
             // Flush a final authenticated disconnect where possible.
             let _=timeout(Duration::from_millis(350),async {
@@ -125,6 +156,14 @@ async fn run(l:Arc<Link>, host:bool, key:SecretKey, peer:EndpointId, targets:Vec
 }
 
 fn start(secret:&[u8;64], host:bool, raw:&[u8]) -> i32 {
+    start_with_path(secret,host,raw,None)
+}
+fn public_v6(raw:&[u8])->Option<SocketAddr> {
+    let ip=Ipv6Addr::from(<[u8;16]>::try_from(raw).ok()?);
+    if raw[0]&0xe0!=0x20 || raw[..4]==[0x20,1,0x0d,0xb8]{return None}
+    Some(SocketAddr::new(ip.into(),PORT))
+}
+fn start_with_path(secret:&[u8;64], host:bool, raw:&[u8], assist:Option<(SocketAddr,u32)>) -> i32 {
     let Some(targets)=addresses(raw) else{return 0};
     static NEXT:AtomicI32=AtomicI32::new(1);
     let Some(runtime)=rt() else {return 0};
@@ -138,7 +177,7 @@ fn start(secret:&[u8;64], host:bool, raw:&[u8]) -> i32 {
     let l=Arc::new(Link{status:AtomicI32::new(0),direct:AtomicI32::new(0),stop:Notify::new(),
         tx:AsyncMutex::new(None),rx:AsyncMutex::new(None)});
     map.insert(id,l.clone());
-    runtime.spawn(run(l,host,key,peer,targets));
+    runtime.spawn(run(l,host,key,peer,targets,assist));
     id
 }
 
@@ -183,6 +222,15 @@ mod win {
     pub unsafe extern "C" fn mr_host(secret:*const u8, len:i32,raw:*const u8,n:i32)->i32{
         if secret.is_null()||len!=64||raw.is_null()||!(16..=64).contains(&n) {return 0}
         start(&*secret.cast::<[u8;64]>(),true,std::slice::from_raw_parts(raw,n as usize))
+    }
+    #[no_mangle]
+    pub unsafe extern "C" fn mr_assisted(secret:*const u8,len:i32,raw:*const u8,n:i32,
+        phone:*const u8,size:i32,seconds:i32)->i32{
+        if secret.is_null()||len!=64||raw.is_null()||!(16..=64).contains(&n)||
+            phone.is_null()||size!=16||!(1..=43200).contains(&seconds){return 0}
+        let Some(addr)=public_v6(std::slice::from_raw_parts(phone,16)) else{return 0};
+        start_with_path(&*secret.cast::<[u8;64]>(),true,std::slice::from_raw_parts(raw,n as usize),
+            Some((addr,seconds as u32)))
     }
     #[no_mangle]
     pub unsafe extern "C" fn mr_read(id:i32,b:*mut u8,n:i32)->i32{

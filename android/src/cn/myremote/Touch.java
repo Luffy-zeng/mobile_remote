@@ -3,12 +3,12 @@ package cn.myremote;
 import android.view.*;
 
 final class Touch implements View.OnTouchListener {
-    interface Target { void move(int x,int y); void click(int kind); void edge(); }
+    interface Target { void move(int x,int y); void click(int kind); void edge(); default void updateFit(){} }
     private final View view, image;
     private final Target target;
     private final int height,slop,edge;
     private float zoom=1,panX,panY,fit=1,downX,downY,lastX,lastY,distance,cx,cy,resX,resY;
-    private boolean moved,multi,edgeStart,sent,aborted;
+    private boolean moved,multi,edgeStart,sent,aborted,fill=true;
     private long start;
     private final Runnable hold;
 
@@ -18,9 +18,14 @@ final class Touch implements View.OnTouchListener {
         edge=Math.round(view.getResources().getDisplayMetrics().density*25);
         hold=()->{if(!moved&&!multi&&!sent&&!aborted){sent=true;target.click(12);}};
         view.setOnTouchListener(this);
-        view.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->transform());
+        view.addOnLayoutChangeListener((v,l,t,r,b,ol,ot,or,ob)->{
+            if(fill&&(r-l!=or-ol||b-t!=ob-ot))panX=panY=0;
+            transform();
+        });
     }
-    void reset(){ zoom=1; panX=panY=0; transform(); }
+    void reset(){setFill(true);}
+    void setFill(boolean cover){fill=cover; zoom=1;panX=panY=0;transform();}
+    boolean filling(){return fill;}
     private static float bound(float v,float max){ return Math.max(-max,Math.min(max,v)); }
     private void transform(){
         float w=view.getWidth(),h=view.getHeight();
@@ -31,7 +36,9 @@ final class Touch implements View.OnTouchListener {
                 new android.graphics.Rect(0,middle-zone,edge,middle+zone),
                 new android.graphics.Rect((int)w-edge,middle-zone,(int)w,middle+zone)));
         }
-        fit=Math.min(w/(height*16/9),h/height);
+        float sx=w/(height*16/9),sy=h/height;
+        fit=Math.min(sx,sy);
+        if(fill)zoom=Math.max(sx,sy)/fit;
         float dw=height*16/9*fit*zoom,dh=height*fit*zoom;
         panX=bound(panX,Math.max(0,(dw-w)/2));
         panY=bound(panY,Math.max(0,(dh-h)/2));
@@ -46,7 +53,8 @@ final class Touch implements View.OnTouchListener {
         if(!moved && Math.abs(d-distance)<slop && Math.hypot(x-cx,y-cy)<slop) return;
         moved=true;
         float previous=zoom;
-        zoom=Math.max(1,Math.min(5,zoom*d/Math.max(1,distance)));
+        if(fill&&Math.abs(d-distance)>.5f){fill=false;target.updateFit();}
+        zoom=Math.max(1,Math.min(Math.max(5,previous),zoom*d/Math.max(1,distance)));
         panX+=x-cx+(cx-view.getWidth()/2f-panX)*(1-zoom/previous);
         panY+=y-cy+(cy-view.getHeight()/2f-panY)*(1-zoom/previous);
         distance=d; cx=x; cy=y; transform();
