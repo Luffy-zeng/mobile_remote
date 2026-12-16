@@ -1,7 +1,7 @@
 # Disposable emulator only, default password and an unbound test app.
 param([Parameter(Mandatory)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
       [int]$RelayPort=0,[switch]$Internet,[switch]$Measure,[ValidateRange(0,150)][int]$WaitSeconds=0,
-      [ValidateSet(1080,1440)][int]$InternetHeight=1080,[switch]$Delayed)
+      [ValidateSet(1080,1440)][int]$InternetHeight=1080,[switch]$Delayed,[switch]$Cellular)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 if((adb -s $Serial shell wm size) -notmatch '1080x2280' -or (adb -s $Serial shell wm density) -notmatch '420') {
@@ -10,6 +10,7 @@ if((adb -s $Serial shell wm size) -notmatch '1080x2280' -or (adb -s $Serial shel
 $package=if($RelayPort){'cn.myremote.testrelay'}else{'cn.myremote'}
 if($Internet -and $RelayPort){throw 'Select one route'}
 if($Delayed -and !$Internet){throw 'Delay applies to internet tests only'}
+if($Cellular -and !$Internet){throw 'Cellular selection requires the Internet tab'}
 $mode=if($Delayed){'android-delayed'}elseif($Internet){'android-internet'}elseif($RelayPort){'android-relay'}else{'android-direct'}
 $log="$pwd\.work\cold-$mode"
 $accept="$pwd\.work\personal.accept"
@@ -115,15 +116,23 @@ try {
         $action='通过互联网连接'
         Invoke-TestTap $page '互联网'
         $page=Get-MirrorPage
-        if($page.Contains('10.0.2.2') -or !$page.Contains('无需填写 IP')){throw 'Internet mode not active'}
+        if($page.Contains('10.0.2.2') -or !$page.Contains('自动选路')){throw 'Internet mode not active'}
         $quality=if($InternetHeight -eq 1440){'2K'}else{'1080p'}
         Invoke-TestTap $page $quality
     }
-    Invoke-TestTap $page $action
+    if($Cellular){
+        Invoke-TestTap $page '用移动数据直连'
+        $consent=Get-MirrorPage
+        if(!$consent.Contains('流量费用') -or !$consent.Contains('VPN') -or (Get-Content "$log.log" -Raw) -match 'SESSION 2'){
+            throw 'Missing cellular consent or premature session'
+        }
+        Invoke-TestTap $consent '本次使用'
+    }else{Invoke-TestTap $page $action}
     Wait-TestMessage 'VIDEO 2'|Out-Null
     Start-Sleep -Seconds 2
     $view=Get-MirrorPage
     if(!$view.Contains(' fps')){throw 'No rendering on cold start'}
+    if($Cellular -and !$view.Contains('移动直连')){throw 'Mobile network not used'}
     if ($Measure){
         $start=(adb -s $Serial shell date '+%m-%d_%H:%M:%S.000').Replace('_',' ')
         $height=if($view.Contains('1440p')){1440}elseif($view.Contains('1080p')){1080}else{throw 'Unknown video size'}
@@ -145,6 +154,11 @@ try {
     Invoke-TestTap (Get-MirrorPage) $action
     Wait-TestMessage 'VIDEO 3'|Out-Null
     Start-Sleep -Seconds 2
+    if($Cellular){
+        $regular=Get-MirrorPage
+        if(!$regular.Contains('直连') -or $regular.Contains('移动直连')){throw 'Mobile preference persisted'}
+        Write-Output 'PASS one-session cellular consent and return to default route'
+    }
     adb -s $Serial shell "input tap 605 1078; sleep 0.7; input tap 979 123"
     if(!$p.WaitForExit(6000) -or $p.ExitCode){throw 'Host did not shut down cleanly'}
     Get-Content "$log.log" | Where-Object {$_ -notmatch '^(ID|CHECK|FPS)'}

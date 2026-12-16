@@ -34,7 +34,7 @@ final class InternetLink extends InputStream implements Channel.Link {
         throw unreachable();
     }
     private static DirectPath.Failure unreachable(){
-        return new DirectPath.Failure("直连未建立。确认电脑等待直连，检查家庭地址是否变化、路由器和 Windows 是否允许 UDP 44230。");
+        return new DirectPath.Failure("直连未建立",true);
     }
     public InputStream input(){return this;}
     public OutputStream output(){return new OutputStream(){

@@ -18,7 +18,7 @@ public final class MainActivity extends Ui {
         final String address, room;
         final boolean qhd;
         String pc, phone;
-        boolean personal, internet;
+        boolean personal, internet, cellular;
         byte[] ticket;
         long expires;
         int failures;
@@ -53,6 +53,7 @@ public final class MainActivity extends Ui {
     private boolean online, qhd, personalMode;
     private boolean internet;
     private TextView internetTab, internetInfo, directHost;
+    private LinearLayout routeActions;
     private TextView pairTab, personalTab, pcLabel, connectButton, change, instruction;
     private SharedPreferences prefs;
     private static final int MUTED=0xffe8effb;
@@ -114,7 +115,11 @@ public final class MainActivity extends Ui {
         hostLabel=add(card,label("电脑地址",14,INK,true),-2,17);
         internetInfo=add(card,label("",13,SUB,false),-2,8);
         internetInfo.setLineSpacing(dp(4),1);
-        directHost=add(card,button("直连地址 · 自动",BLUE,CLOUD,v->editHost()),38,7);
+        routeActions=add(card,stack(true),44,8);
+        directHost=button("直连地址 · 自动",BLUE,CLOUD,v->editHost());
+        cell(routeActions,directHost,-1,1);
+        routeActions.addView(new View(this),dp(7),1);
+        cell(routeActions,button("用移动数据直连",BLUE,MUTED,v->confirmMobile()),-1,1);
         address=add(card,field("",255,false),46,7);
         room=add(card,field("电脑端的 10 位房间号",32,false),46,8);
         pcLabel=add(card,label("电脑配对码",14,INK,true),-2,14);
@@ -161,9 +166,27 @@ public final class MainActivity extends Ui {
             }catch(Exception ex){input.setError("保存失败，请重新绑定");}
         });
     }
+    private void confirmMobile(){
+        if(!internet||!bound()||invitation!=null)return;
+        new AlertDialog.Builder(this).setTitle("本次使用移动数据？")
+            .setMessage("仅本次为 My Remote 请求移动网络。若系统允许，连接和自填域名的解析将通过运营商网络，不经过 VPN。视频仍加密，可能产生流量费用。\n\n不会关闭 VPN 或影响其他应用。若 VPN 要求所有流量经过它，连接可能失败。断开后恢复跟随系统。")
+            .setNegativeButton("取消",null)
+            .setPositiveButton("本次使用",(d,w)->connectInternet(true)).show();
+    }
+    private void connectionHelp(String reason,boolean mobile){
+        AlertDialog.Builder dialog=new AlertDialog.Builder(this).setTitle("检查直连网络")
+            .setMessage(reason+"\n\n移动数据需能到达电脑的 IPv6。使用 VPN 时，请检查该 VPN 是否支持 IPv6 和 UDP，或在允许时仅为 My Remote 选择移动数据。\n\n如果家中路由器有公网 IPv4，可转发 UDP 44230，并填写家庭公网地址。")
+            .setNegativeButton("关闭",null).setNeutralButton("直连地址",(d,w)->editHost());
+        if(!mobile)dialog.setPositiveButton("用移动数据",(d,w)->confirmMobile());
+        else dialog.setPositiveButton("网络设置",(d,w)->{
+            try{startActivity(new Intent(android.provider.Settings.ACTION_WIRELESS_SETTINGS));}
+            catch(ActivityNotFoundException|SecurityException unsupported){toast("请在系统设置中检查移动网络和 VPN");}
+        });
+        dialog.show();
+    }
     private void networkHelp(){
         new AlertDialog.Builder(this).setTitle("只用自家网络直连")
-            .setMessage("两端升级至 1.4.0，在家设置相同的自定义密码，用「个人密码连接 → 局域网」连一次。手机会加密保存电脑同步的公网地址。\n\n断开后电脑关闭局域网通道，再开启「互联网」直连。点电脑「跨网帮助」查看所选网卡与 UDP 44230 入站设置。\n\n手机关闭 Wi-Fi，用移动数据点击连接。没有可达的家庭公网地址时无法跨网直连，本模式不使用公共节点或中继。")
+            .setMessage("在家设置相同的自定义密码，用「个人密码连接 → 局域网」连一次。手机会加密保存电脑同步的公网地址。\n\n断开后电脑关闭局域网通道，再开启「互联网」直连。点电脑「跨网帮助」查看所选网卡与 UDP 44230 入站设置。\n\n使用 VPN 时，主按钮跟随系统网络。如果 VPN 不支持 IPv6，可在允许时点「用移动数据直连」。家庭地址仍需能从所选网络访问。")
             .setPositiveButton("知道了",null).show();
     }
     private void method(boolean personal){
@@ -218,6 +241,9 @@ public final class MainActivity extends Ui {
     }
     private final android.net.ConnectivityManager.NetworkCallback networks =
         new android.net.ConnectivityManager.NetworkCallback(){
+            @Override public void onCapabilitiesChanged(android.net.Network n,android.net.NetworkCapabilities c){
+                runOnUiThread(()->refreshInternetHint());
+            }
             @Override public void onLinkPropertiesChanged(android.net.Network n,android.net.LinkProperties p){
                 runOnUiThread(()->refreshInternetHint());
             }
@@ -241,9 +267,12 @@ public final class MainActivity extends Ui {
     private void refreshInternetHint(){
         if(!internet || isDestroyed() || !bound())return;
         android.net.ConnectivityManager manager=getSystemService(android.net.ConnectivityManager.class);
-        String network=manager.getActiveNetwork()==null?"手机未联网":
-            (isCellular()?"移动数据":"当前网络")+(DirectPath.hasIPv6(this)?" · 检测到 IPv6":" · 未检测到公网 IPv6，可用家庭公网 IPv4");
-        internetInfo.setText(network+"\n仅连接家中电脑，请确认电脑显示「等待直连」。");
+        android.net.Network current=manager.getActiveNetwork();
+        boolean vpn=DirectPath.vpn(manager,current);
+        String network=current==null?"正在等待网络":
+            (vpn?"当前使用 VPN":isCellular()?"移动数据":"当前网络")+
+            (DirectPath.hasIPv6(manager,current)?" · 检测到 IPv6":" · IPv6 待试连");
+        internetInfo.setText(network+"\n"+(vpn?"下方主按钮跟随 VPN。也可单独选择移动数据。":"点击连接将实测家庭地址，请确认电脑在等待直连。"));
     }
     @Override protected void onResume(){super.onResume();updateRecovery();refreshInternetHint();}
     @Override protected void onDestroy(){
@@ -316,7 +345,7 @@ public final class MainActivity extends Ui {
         internet=false;
         internetTab.setBackground(bg(CLOUD,9));internetTab.setTextColor(SUB);
         internetInfo.setVisibility(View.GONE);
-        directHost.setVisibility(View.GONE);
+        routeActions.setVisibility(View.GONE);
         address.setVisibility(View.VISIBLE);
         connectButton.setText(personalMode?"用个人密码连接":"连接电脑");
         online=relayMode; choose(local,relay,online,true);
@@ -340,8 +369,8 @@ public final class MainActivity extends Ui {
         internetTab.setTextColor(BLUE);internetTab.setBackground(bg(WHITE,9));
         address.setVisibility(View.GONE);room.setVisibility(View.GONE);
         boolean manual=prefs.contains("directHost");
-        hostLabel.setText(bound()?(manual?"已绑定电脑  ·  手动地址":"已绑定电脑  ·  无需填写 IP"):"首次使用，请先绑定电脑");
-        directHost.setVisibility(bound()?View.VISIBLE:View.GONE);
+        hostLabel.setText(bound()?(manual?"已绑定电脑  ·  手动地址":"已绑定电脑  ·  自动选路"):"首次使用，请先绑定电脑");
+        routeActions.setVisibility(bound()?View.VISIBLE:View.GONE);
         directHost.setText(manual?"直连地址 · 已指定":"直连地址 · 自动");
         internetInfo.setVisibility(View.VISIBLE);
         internetInfo.setText(bound()?"手机直接连接家中电脑，无服务器、无中继。请确认电脑显示「等待直连」。"
@@ -351,13 +380,17 @@ public final class MainActivity extends Ui {
         connectButton.setText(bound()?"通过互联网连接":"转到局域网绑定");
     }
     private void quality(boolean highRes){ qhd=highRes; choose(small,high,qhd,false); }
+    private void connectInternet(boolean mobile){
+        if(invitation!=null||!internet||!bound())return;
+        Invitation next=new Invitation("","",qhd,null,null);
+        next.personal=true;next.internet=true;next.cellular=mobile;
+        discard();launch(next);
+    }
     private void connect(){
         if(invitation!=null)return;
         if(internet){
             if(!bound()){mode(false);status.setText("请先修改两端密码，填写电脑局域网地址并连接");return;}
-            Invitation next=new Invitation("","",qhd,null,null);
-            next.personal=true;next.internet=true;
-            discard();launch(next);return;
+            connectInternet(false);return;
         }
         String host=address.getText().toString().trim();
         if(host.isEmpty()){address.setError("请填写地址");return;}
@@ -409,6 +442,8 @@ public final class MainActivity extends Ui {
         reset();
         if(!personalMode)room.setText("");
         status.setText(data==null?"已断开，配对码已更新":data.getStringExtra("reason"));
+        if(internet&&bound()&&data!=null&&data.getBooleanExtra("networkHelp",false))
+            connectionHelp(data.getStringExtra("reason"),data.getBooleanExtra("cellular",false));
         updateRecovery();
     }
     private void wake(){

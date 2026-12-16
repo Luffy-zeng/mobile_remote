@@ -2,21 +2,21 @@
 
 用 Android 手机查看并操作已授权的 Windows 主屏幕。把手机当作触摸板和键盘，在同一网络下直接连接，外出时可通过移动数据直连具备公网入口的家庭电脑。
 
-**[下载 Windows 版](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote.exe) · [下载 Android 版](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote.apk) · [用户手册](docs/用户手册.md) · [更新记录](CHANGELOG.md)**
+**[下载 Windows 版](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.1/MyRemote.exe) · [下载 Android 版](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.1/MyRemote.apk) · [用户手册](docs/用户手册.md) · [更新记录](CHANGELOG.md)**
 
 [![Windows 端的个人密码连接界面，含局域网、互联网和自建中继三个选项](docs/personal-internet.png)](docs/用户手册.md)
 
-## 下载 v1.4.0
+## 下载 v1.4.1
 
-日常使用请下载电脑端和手机端。**电脑还需准备 FFmpeg**，两端都不用额外安装组网软件。已有旧版的用户请同时更新两端，并在局域网重新连接一次。
+日常使用请下载电脑端和手机端。**电脑还需准备 FFmpeg**，两端都不用额外安装组网软件。v1.4.0 已同步过地址的用户，可先覆盖安装手机端。更早版本需升级两端，在局域网重新连接一次。
 
 | 文件 | 适用场景 |
 | --- | --- |
-| [MyRemote.exe](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote.exe) | Windows 10 / 11 x64，被控端，已包含 .NET 运行时 |
-| [MyRemote.apk](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote.apk) | Android 8.0 及以上，支持 arm64-v8a、armeabi-v7a、x86_64 |
-| [MyRemote-Guide.html](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote-Guide.html) | 含截图的离线用户手册，下载后用浏览器打开 |
-| [MyRemote-Relay.zip](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote-Relay.zip) | 仅自建 TLS 中继或异地唤醒桥时需要，含脚本和部署指南 |
-| [SHA256SUMS](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/SHA256SUMS) · [ThirdPartyNotices.txt](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/ThirdPartyNotices.txt) | 文件校验值与第三方依赖声明 |
+| [MyRemote.exe](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.1/MyRemote.exe) | Windows 10 / 11 x64，被控端，已包含 .NET 运行时 |
+| [MyRemote.apk](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.1/MyRemote.apk) | Android 8.0 及以上，支持 arm64-v8a、armeabi-v7a、x86_64 |
+| [MyRemote-Guide.html](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.1/MyRemote-Guide.html) | 含截图的离线用户手册，下载后用浏览器打开 |
+| [MyRemote-Relay.zip](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.1/MyRemote-Relay.zip) | 仅自建 TLS 中继或异地唤醒桥时需要，含脚本和部署指南 |
+| [SHA256SUMS](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.1/SHA256SUMS) · [ThirdPartyNotices.txt](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.1/ThirdPartyNotices.txt) | 文件校验值与第三方依赖声明 |
 
 [获取最新发布版](https://github.com/Luffy-zeng/mobile_remote/releases/latest) · [查看历史版本](https://github.com/Luffy-zeng/mobile_remote/releases) · [核对下载与签名](docs/安全检查.md)
 
@@ -31,11 +31,13 @@
 
 ## 手机在外，电脑在家
 
-**v1.4.0 的「互联网」只走家庭直连，不使用公共节点、中继或组网应用。** 旧版显示的「互联网在线」无法判断手机能否连通。请同时升级电脑和手机，在局域网用自定义密码再连一次以同步地址。
+**v1.4.1 的「互联网」只走家庭直连，不使用公共节点、中继或组网应用。** 旧版显示的「互联网在线」无法判断手机能否连通。首次使用或地址变化时，请在家中用自定义密码连接以同步地址。
 
 1. 手机断开后，电脑点「关闭密码通道」，选「互联网」，核对家庭网卡，点「跨网帮助」查看自动检测结果。
 2. 两端都有公网 IPv6 时，在自家路由器 IPv6 防火墙只允许 UDP 44230 到帮助中显示的电脑 IPv6。手机使用自动地址。若改用路由器公网 IPv4，将 UDP 44230 转发到电脑同一端口，手机在「直连地址」填自家公网 IP 或域名。
 3. Windows 在家庭专用网络上仅对本应用放行相应 UDP 入站。电脑点「开启互联网直连」。显示「等待直连」后，手机关闭 Wi-Fi，选「互联网」，点「通过互联网连接」。看到实时画面并试过点击，才能确认外网可用。
+
+**手机使用 VPN 时**，默认按钮跟随 Android 当前网络。若 VPN 缺少 IPv6 路由或限制 UDP，可在系统允许时点「用移动数据直连 → 本次使用」。本次远控和手填域名解析可使用运营商网络，可能产生流量费。断开后应用恢复跟随系统。新版会实际尝试已绑定的家庭地址，未发现公网 IPv6 不会直接中止连接。详见[手机网络选择与限制](docs/用户手册.md)。
 
 **如果家庭宽带只有运营商共享 IPv4，且没有可达的 IPv6，纯直连可能无法建立。** 请查看[直连方案和路由器排查](docs/互联网直连方案.md)。不要关闭防火墙或开启 DMZ。地址改变后需重新同步或更新指定地址。
 
@@ -47,7 +49,7 @@
 
 可选 1080p 或 2K（2560 × 1440），目标 60 fps。互联网直连初始视频码率为 8 和 12 Mbit/s，发送阻塞时逐级降低，链路恢复后逐步回升。手机在网络包到达间隔内继续提交已解码画面。
 
-在 Windows 与 Android 模拟器之间模拟每方向至少 20 ms 延迟、20 Mbit/s 带宽，两档各采样 37 秒。
+v1.4.0 在 Windows 与 Android 模拟器之间模拟每方向至少 20 ms 延迟、20 Mbit/s 带宽，两档各采样 37 秒。
 
 | 视频档位 | 平均显示帧率 | 单秒最低 | 平均心跳回显 |
 | --- | ---: | ---: | ---: |

@@ -28,6 +28,8 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     private TextView stats, hint;
     private Touch gestures;
     private MainActivity.Invitation invitation;
+    private CellularRoute mobile;
+    private volatile boolean networkHelp;
     private boolean resuming;
     private volatile boolean recoverable, graceful;
     private LinearLayout toolbar, compose;
@@ -38,6 +40,12 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         if(saved!=null || (invitation=MainActivity.consumeInvitation())==null){finish();return;}
+        if(invitation.internet && invitation.cellular){
+            mobile=new CellularRoute(getApplicationContext(),()->{
+                networkHelp=true;
+                end("所选移动网络已断开，请重新连接");
+            });
+        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
         resuming=invitation.ticket!=null;
         height=invitation.qhd?1440:1080;
@@ -192,9 +200,24 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                             String manual;
                             try{manual=PersonalIdentity.overrideHost(prefs);}
                             catch(Exception ex){throw new DirectPath.Failure("无法读取直连地址，请在「直连地址」重新保存");}
-                            byte[] targets=DirectPath.resolve(route,manual,DirectPath.hasIPv6(this));
+                            android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+                            if(mobile!=null)ui.post(()->hint.setText("正在请求本次使用移动数据…"));
+                            android.net.Network net=mobile==null?cm.getActiveNetwork():mobile.acquire();
+                            boolean vpn=DirectPath.vpn(cm,net);
                             if(closed)return;
-                            channel.connect(new InternetLink(this,secret,targets));
+                            byte[] targets=DirectPath.resolve(route,manual,DirectPath.hasIPv6(cm,net),mobile==null?null:net);
+                            boolean v6Only=!DirectPath.hasV4(targets);
+                            // Allow addresses and routes to settle after Wi-Fi is turned off.
+                            // A missing Android address or route is never a hard rejection.
+                            for(int i=0;i<6&&!closed&&!DirectPath.sourceAvailable(targets);i++)
+                                Thread.sleep(250);
+                            if(closed)return;
+                            ui.post(()->hint.setText((mobile!=null?"移动数据":vpn?"系统 VPN":"系统网络")+" · 正在直连家庭电脑…"));
+                            try{channel.connect(new InternetLink(this,secret,targets));}
+                            catch(DirectPath.Failure failure){
+                                if(!failure.networkHelp)throw failure;
+                                throw DirectPath.failed(mobile!=null,vpn,v6Only,DirectPath.sourceAvailable(targets));
+                            }
                             ui.post(()->hint.setText("直连已建立，正在核验密码和设备签名…"));
                         } finally {java.util.Arrays.fill(route,(byte)0);java.util.Arrays.fill(secret,(byte)0);}
                     } else channel.connect(host,room,44229);
@@ -264,7 +287,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                 enqueueFrame(frame);
             }
         } catch(Channel.IdentityMismatch ex){reason="电脑身份或 ID 不匹配，已拒绝连接。请先核实电脑。";}
-          catch(DirectPath.Failure ex){reason=ex.getMessage();}
+          catch(DirectPath.Failure ex){reason=ex.getMessage();networkHelp=ex.networkHelp;}
           catch(ConnectException|UnknownHostException ex) { reason=invitation.personal?"请检查地址和网络，并在电脑开启密码通道":"连接失败，请核对地址并先在电脑允许连接"; }
           catch(SocketTimeoutException ex){ reason="连接超时，请检查网络后重新配对"; }
           catch(GeneralSecurityException ex){ recoverable=false;reason=invitation.personal?"身份验证失败，请检查个人密码和手机授权":"身份校验失败，请重新交换配对码"; }
@@ -316,7 +339,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
             if(closed)return;
             long now=SystemClock.elapsedRealtime();
             int fps=Math.round(1000f*frames/(now-window));
-            stats.setText((invitation.internet?"直连  ":"")+height+"p  ·  "+fps+" fps  ·  "+ping+" ms");
+            stats.setText((mobile!=null?"移动直连  ":invitation.internet?"直连  ":"")+height+"p  ·  "+fps+" fps  ·  "+ping+" ms");
             if(android.util.Log.isLoggable("MyRemotePerf",android.util.Log.DEBUG))
                 android.util.Log.d("MyRemotePerf",height+","+frames+","+(now-window)+","+ping);
             stats.setTextColor(fps>30?0xff8de7cd:0xffffd495);
@@ -355,10 +378,16 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
             if(writer!=null)writer.interrupt();
             channel.close();
         }
-        setResult(RESULT_OK,new Intent().putExtra("reason",reason));
+        if(mobile!=null)mobile.close();
+        setResult(RESULT_OK,new Intent().putExtra("reason",reason).putExtra("networkHelp",networkHelp)
+            .putExtra("cellular",mobile!=null));
         finish();
     }
     @Override protected void onStop(){super.onStop();end("已离开远程桌面，连接已关闭");}
+    @Override protected void onDestroy(){
+        if(mobile!=null)mobile.close();
+        super.onDestroy();
+    }
     @Override public void onBackPressed(){
         if(compose.getVisibility()==View.VISIBLE)keyboard();
         else end("已主动断开");

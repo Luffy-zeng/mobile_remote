@@ -263,8 +263,8 @@ public partial class MainWindow : Window
     {
         var route=addresses.SelectedItem is Adapter a ? DirectRoute.Detect(a) : null;
         MessageBox.Show(this,
-            "1. 两端更新到 1.4.0，在家用相同的自定义密码，选择「个人密码连接 → 局域网」。核对并授权，手机会加密保存地址。\n\n" +
-            "2. 手机断开，电脑关闭局域网通道。两端选择「互联网」，电脑开启直连。手机用移动数据连接。\n\n" +
+            "1. 首次在家用相同的自定义密码，选择「个人密码连接 → 局域网」。核对并授权，手机会加密保存地址。\n\n" +
+            "2. 手机断开，电脑关闭局域网通道。两端选择「互联网」，电脑开启直连。默认按手机系统网络连接。使用 VPN 时，可在手机选择「用移动数据直连」，须系统和 VPN 允许。\n\n" +
             (route?.Instructions() ?? "未找到网卡，请连接家庭网络并重新打开程序。"),
             "家庭直连检测  ·  " + (route?.Summary ?? "网络不可用"));
     }

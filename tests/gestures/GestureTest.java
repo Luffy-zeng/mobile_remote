@@ -13,10 +13,11 @@ public final class GestureTest extends Instrumentation implements Touch.Target {
     private View view;
     private Touch touch;
     private long start;
-    private boolean resetDemo;
+    private boolean resetDemo,checkCellular;
     @Override public void onCreate(Bundle b){
         super.onCreate(b);
         resetDemo=b!=null&&"true".equals(b.getString("resetDemo"));
+        checkCellular=b!=null&&"true".equals(b.getString("cellular"));
         start();
     }
     @Override public void click(int type){received.add(type);}
@@ -94,8 +95,20 @@ public final class GestureTest extends Instrumentation implements Touch.Target {
             PersonalIdentity.remember(prefs,fingerprint,"10.0.2.2",false,false,false,direct);
             byte[] receivedRoute=PersonalIdentity.loadRoute(prefs,fingerprint);
             if(!Arrays.equals(ip,DirectPath.resolve(receivedRoute,"",true)))throw new AssertionError("IPv6 delivery");
-            try{DirectPath.resolve(receivedRoute,"",false);throw new AssertionError("No IPv6 diagnosis missing");}
-            catch(DirectPath.Failure expected){}
+            if(!Arrays.equals(ip,DirectPath.resolve(receivedRoute,"",false)))
+                throw new AssertionError("Missing network hint must not suppress an IPv6 attempt");
+            byte[] dual=Arrays.copyOf(receivedRoute,97);
+            byte[] v4=DirectPath.resolve(receivedRoute,"192.0.2.6",false);
+            System.arraycopy(v4,0,dual,81,16);
+            byte[] targets=DirectPath.resolve(dual,"",false);
+            if(targets.length!=32||!DirectPath.hasV4(targets)||
+                !Arrays.equals(v4,Arrays.copyOf(targets,16))||
+                !Arrays.equals(ip,Arrays.copyOfRange(targets,16,32)))
+                throw new AssertionError("Dual-stack candidate loss");
+            if(!Arrays.equals(ip,Arrays.copyOf(DirectPath.resolve(dual,"",true),16))||
+                DirectPath.hasV4(ip)||!DirectPath.failed(false,true,true,false).getMessage().contains("VPN")||
+                !DirectPath.failed(true,false,true,false).getMessage().contains("IPv6 路由"))
+                throw new AssertionError("VPN / IPv6 diagnostics");
             try{DirectPath.resolve(payload,"",true);throw new AssertionError("Legacy route should require sync");}
             catch(DirectPath.Failure expected){}
             for(String value:new String[]{"10.0.2.2","127.0.0.1","100.64.1.1","fc00::1","fe80::1","ff02::1"}){
@@ -125,6 +138,25 @@ public final class GestureTest extends Instrumentation implements Touch.Target {
             catch(java.security.GeneralSecurityException expected){}
         } finally { prefs.edit().clear().commit(); }
     }
+    private void cellular()throws Exception{
+        Context app=getTargetContext();
+        android.net.ConnectivityManager cm=app.getSystemService(android.net.ConnectivityManager.class);
+        if(cm.getBoundNetworkForProcess()!=null)throw new AssertionError("Test process already bound");
+        for(int i=0;i<2;i++){
+            try(CellularRoute request=new CellularRoute(app,()->{})){
+                android.net.Network net=request.acquire();
+                if(!net.equals(cm.getBoundNetworkForProcess())||
+                    !cm.getNetworkCapabilities(net).hasTransport(android.net.NetworkCapabilities.TRANSPORT_CELLULAR)||
+                    DirectPath.vpn(cm,net))throw new AssertionError("Did not select mobile network");
+            }
+            if(cm.getBoundNetworkForProcess()!=null)throw new AssertionError("Binding leaked after close");
+        }
+        CellularRoute cancelled=new CellularRoute(app,()->{});
+        cancelled.close(); cancelled.close();
+        try{cancelled.acquire();throw new AssertionError("Late bind after cancellation");}
+        catch(DirectPath.Failure expected){}
+        if(cm.getBoundNetworkForProcess()!=null)throw new AssertionError("Cancelled binding leaked");
+    }
     @Override public void onStart(){
         Bundle b=new Bundle();
         if(resetDemo){
@@ -143,7 +175,14 @@ public final class GestureTest extends Instrumentation implements Touch.Target {
             try { exercise(); b.putString("result","PASS tap, drag, hold, two fingers, zoom in/out, edge"); }
             catch(Throwable t){b.putString("result","FAIL "+t);}
         });
-        try { privacy(); b.putString("result",b.getString("result")+", password, route binding, forget, wake encryption and tamper rejection"); }
+        try {
+            privacy();
+            b.putString("result",b.getString("result")+", password, dual stack, VPN hints, route binding, forget, wake encryption and tamper rejection");
+            if(checkCellular){
+                cellular();
+                b.putString("result",b.getString("result")+", cellular selection, restoration, cancellation");
+            }
+        }
         catch(Throwable e){ b.putString("result","FAIL "+e); }
         finish(b.getString("result").startsWith("PASS")?Activity.RESULT_OK:Activity.RESULT_CANCELED,b);
     }
