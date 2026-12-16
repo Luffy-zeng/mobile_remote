@@ -43,12 +43,13 @@ code{font-family:Consolas,monospace;background:#f0f4fa;padding:2px 4px;border-ra
 <nav aria-label="章节"><b>手册目录</b>$nav</nav><article>$html</article>
 </main></body></html>
 "@
-    New-Item dist -ItemType Directory -Force|Out-Null
-    Set-Content dist/MyRemote-Guide.html -Value $manual -Encoding utf8NoBOM
-    Compress-Archive -LiteralPath relay/relay.mjs,relay/wake-bridge.mjs,docs/部署.md -DestinationPath dist/MyRemote-Relay.zip -Force
+    ${out}="dist/v$version"
+    New-Item $out -ItemType Directory -Force|Out-Null
+    Set-Content $out/MyRemote-Guide.html -Value $manual -Encoding utf8NoBOM
+    Compress-Archive -LiteralPath relay/relay.mjs,relay/wake-bridge.mjs,docs/部署.md -DestinationPath $out/MyRemote-Relay.zip -Force
     $files='MyRemote.exe','MyRemote.apk','MyRemote-Relay.zip','MyRemote-Guide.html','ThirdPartyNotices.txt'
     $files | Sort-Object | ForEach-Object {
-        if(Test-Path "dist/$_" -PathType Leaf){"$((Get-FileHash -LiteralPath "dist/$_" -Algorithm SHA256).Hash.ToLowerInvariant())  $_"}
-    } | Set-Content -Encoding ascii dist/SHA256SUMS
-    Get-ChildItem dist | Select-Object Name,Length
+        if(Test-Path "$out/$_" -PathType Leaf){"$((Get-FileHash -LiteralPath "$out/$_" -Algorithm SHA256).Hash.ToLowerInvariant())  $_"}
+    } | Set-Content -Encoding ascii $out/SHA256SUMS
+    Get-ChildItem $out | Select-Object Name,Length
 } finally { Pop-Location }

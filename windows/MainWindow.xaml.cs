@@ -44,6 +44,7 @@ public partial class MainWindow : Window
         countdown.Tick += (_, _) => ShowRemaining();
         machine.Text = Environment.MachineName;
         adapters();
+        addresses.SelectionChanged+=(_,_)=>{if(internet && active==null)InternetGuide();};
         SwitchAuth(pairMode, null!);
         SourceInitialized += (_, _) =>
         {
@@ -215,11 +216,14 @@ public partial class MainWindow : Window
     void InternetGuide()
     {
         bool known=host?.HasInternet==true;
-        internetState.Text=known?"已绑定手机  ·  可使用移动网络":"首次使用，请先在家中绑定";
-        internetHelp.Text=known
-            ? "开启后，手机选「互联网」即可连接。经 Iroh 公共服务会合，优先直连，必要时转发加密流量。服务可见 IP、网络标识及连接时间。"
-            : "两端更新后设置相同的自定义密码，在同一 Wi-Fi 下用「个人密码连接」连一次。断开后回到这里开启互联网。";
-        if(active==null)toggle.Content=known?"开启互联网通道":"转到局域网绑定";
+        var route=addresses.SelectedItem is Adapter a ? DirectRoute.Detect(a) : null;
+        internetState.Text=route?.Summary ?? "未找到家庭网络";
+        internetHelp.Text= !known
+            ? "两端设相同的自定义密码，在家用局域网个人密码连接一次，同步直连地址。"
+            : route?.Advertise.Length>0
+                ? "首次升级请在家重连一次。仅允许 UDP 44230 到此电脑，点「跨网帮助」查看地址和设置。"
+                : "如有公网 IPv4，请设置 UDP 44230 转发。在手机填公网地址。点「跨网帮助」查看详情。";
+        if(active==null)toggle.Content=known?"开启互联网直连":"转到局域网绑定";
     }
     void ChangeMode(object sender, RoutedEventArgs e)
     {
@@ -236,16 +240,17 @@ public partial class MainWindow : Window
         }
         toggle.Content=personalMode?"开启密码通道":"允许连接";
         internetPanel.Visibility=internet?Visibility.Visible:Visibility.Collapsed;
-        addressLabel.Visibility=internet?Visibility.Collapsed:Visibility.Visible;
-        addresses.Visibility = remote || internet ? Visibility.Collapsed : Visibility.Visible;
+        addressLabel.Visibility=Visibility.Visible;
+        addresses.Visibility = remote ? Visibility.Collapsed : Visibility.Visible;
         online.Visibility = remote ? Visibility.Visible : Visibility.Collapsed;
         if (personalMode) {
             identifierLabel.Text=internet?"本机身份  ·  已加密保护":"固定电脑 ID  ·  自建中继使用";
-            identifierHelp.Text=internet?"手机无需输入 IP 或电脑 ID。":"局域网只填地址，自建中继另填此 ID。";
+            identifierHelp.Text=internet?"仅允许已绑定的手机直连。":"局域网只填地址，自建中继另填此 ID。";
         }
         if (internet) {
             InternetGuide();
-            detail.Text="手机外出前，请保持本窗口和互联网通道开启。";
+            addressLabel.Text="家庭网卡  ·  仅监听所选网络";
+            detail.Text="不经过服务器或中继。离家前请用手机移动数据试连。";
             return;
         }
         addressLabel.Text = remote ? "中继地址  ·  域名:端口" : "电脑地址  ·  局域网或虚拟组网网卡";
@@ -256,10 +261,12 @@ public partial class MainWindow : Window
 
     void ShowNetworkHelp(object sender, RoutedEventArgs e)
     {
+        var route=addresses.SelectedItem is Adapter a ? DirectRoute.Detect(a) : null;
         MessageBox.Show(this,
-            "不用另装软件\n两端设相同的自定义密码，首次在同一网络通过「个人密码连接」绑定。手机断开，在电脑关闭局域网通道，改选「互联网」并开启。等电脑显示在线，手机用移动网络选「互联网」。\n\n" +
-            "互联网模式通过 Iroh 公共服务建立连接，服务可能限速或暂时不可达。有服务器时也可选择「自建中继」。虚拟组网仍可用「局域网」和对应网卡。\n\n" +
-            "出门前请开启密码通道，确认手机首次授权。不要将电脑直连端口映射到公网。", "不同网络如何连接");
+            "1. 两端更新到 1.4.0，在家用相同的自定义密码，选择「个人密码连接 → 局域网」。核对并授权，手机会加密保存地址。\n\n" +
+            "2. 手机断开，电脑关闭局域网通道。两端选择「互联网」，电脑开启直连。手机用移动数据连接。\n\n" +
+            (route?.Instructions() ?? "未找到网卡，请连接家庭网络并重新打开程序。"),
+            "家庭直连检测  ·  " + (route?.Summary ?? "网络不可用"));
     }
 
     async void Toggle(object sender, RoutedEventArgs e)
@@ -267,7 +274,6 @@ public partial class MainWindow : Window
         if (active != null) { Stop(); return; }
         if(internet && host?.HasInternet!=true){ChangeMode(direct,null!);detail.Text="请先改好两端密码，用此地址完成一次局域网连接。";return;}
         var local=addresses.SelectedItem as Adapter;
-        if(local==null && internet) local=new Adapter("互联网",System.Net.IPAddress.None,"","");
         if(local==null) { detail.Text = "没有可用网卡，请检查网络后重试。"; return; }
         if (!personalMode && !Regex.IsMatch(phone.Text, "^[0-9]{8}$")) { detail.Text = "请填入 8 位手机配对码。"; return; }
         string endpoint = remote ? server.Text.Trim() : "";
@@ -295,7 +301,7 @@ public partial class MainWindow : Window
                 if (text.StartsWith("密码通道"))
                 {
                     Desktop.SetWindowDisplayAffinity(handle,1);
-                    state.Text = text.Contains("在线") ? "等待手机" : "密码通道";
+                    state.Text = text.Contains("直连已就绪") ? "等待直连" : text.Contains("在线") ? "等待手机" : "密码通道";
                     dot.Fill = Ink("#E99428");
                     toggle.Content = "关闭密码通道";
                     Renew(this,null!);
@@ -319,7 +325,7 @@ public partial class MainWindow : Window
                     dot.Fill = Ink("#16AC86");
                     phone.Clear();
                     code.Text = "•••• ••••";
-                    Desktop.SetWindowDisplayAffinity(handle, 0);
+                    Desktop.SetWindowDisplayAffinity(handle, internet ? 1u : 0u);
                     toggle.Content = personalMode ? "停止共享并关闭通道" : "停止共享";
                 }
             });
@@ -345,7 +351,7 @@ public partial class MainWindow : Window
             active = null;
             countdown.Stop();
             form.IsEnabled = refresh.IsEnabled = toggle.IsEnabled = personal.IsEnabled = true;
-            toggle.Content = internet ? "开启互联网通道" : personalMode ? "开启密码通道" : "允许连接";
+            toggle.Content = internet ? "开启互联网直连" : personalMode ? "开启密码通道" : "允许连接";
             toggle.Background = Ink("#2357D9");
             state.Text = "未连接";
             dot.Fill = Ink("#899BB4");

@@ -149,6 +149,16 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                     long time=ByteBuffer.wrap(frame,1,8).getLong();
                     if(time!=0&&time!=lastStamp){ping=SystemClock.elapsedRealtime()-time; lastStamp=time;}
                     decoder.feed(frame);
+                    // A network gap should not leave an already decoded picture
+                    // waiting for the next packet. Bound polling even on outages.
+                    if(invitation.internet){
+                        for(int i=0;i<8;i++){
+                            frame=video.poll(4,TimeUnit.MILLISECONDS);
+                            if(frame!=null)break;
+                            decoder.drain();
+                        }
+                        if(frame!=null)continue;
+                    }
                     frame=video.take();
                 }
             }
@@ -173,12 +183,20 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                 try {
                     String pin=prefs.getString("pcPin","");
                     if(invitation.internet){
-                        ui.post(()->hint.setText("正在通过互联网连接已绑定的电脑…"));
+                        ui.post(()->hint.setText("正在直连家庭电脑 · UDP 44230…"));
                         byte[] route;
                         try{route=PersonalIdentity.loadRoute(prefs,pin);}
                         catch(Exception ex){reason="绑定资料失效，请回到局域网重新连接";return;}
-                        try{channel.connect(new InternetLink(this,route));}
-                        finally{java.util.Arrays.fill(route,(byte)0);}
+                        byte[] secret=java.util.Arrays.copyOf(route,64);
+                        try{
+                            String manual;
+                            try{manual=PersonalIdentity.overrideHost(prefs);}
+                            catch(Exception ex){throw new DirectPath.Failure("无法读取直连地址，请在「直连地址」重新保存");}
+                            byte[] targets=DirectPath.resolve(route,manual,DirectPath.hasIPv6(this));
+                            if(closed)return;
+                            channel.connect(new InternetLink(this,secret,targets));
+                            ui.post(()->hint.setText("直连已建立，正在核验密码和设备签名…"));
+                        } finally {java.util.Arrays.fill(route,(byte)0);java.util.Arrays.fill(secret,(byte)0);}
                     } else channel.connect(host,room,44229);
                     connected=true;
                     channel.personal(key,PersonalIdentity.load(),pin,room);
@@ -204,18 +222,18 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                 try {channel.pair(invitation.pc,invitation.phone);}
                 finally {invitation.pc=invitation.phone=null;}
             }
-            channel.send(new byte[]{3,(byte)(height==1440?1:0),(byte)(enroll?4:invitation.personal?3:1)});
+            channel.send(new byte[]{3,(byte)(height==1440?1:0),(byte)(enroll?5:invitation.personal?3:1)});
             byte[] route=null, config;
             try{
                 if(enroll){
                     route=channel.receive();
-                    if(route.length!=65 || route[0]!=7)throw new GeneralSecurityException();
+                    if((route.length!=66&&route.length!=82&&route.length!=98)||route[0]!=7||route[65]!=2)throw new GeneralSecurityException();
                 }
                 config=channel.receive();
                 if(config[0]!=4) throw new IOException();
                 if(invitation.personal){
                     if(config.length<3||config[1]!=3)throw new GeneralSecurityException();
-                    if(invitation.internet && config.length==3 && config[2]==1)height=720;
+                    if(invitation.internet && (config.length!=3 || config[2]!=2))throw new GeneralSecurityException();
                     channel.allowConfirmation(false);
                     PersonalIdentity.remember(prefs,channel.peerIdentity,host,!room.isEmpty(),invitation.qhd,invitation.internet,route);
                 }
@@ -246,6 +264,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                 enqueueFrame(frame);
             }
         } catch(Channel.IdentityMismatch ex){reason="电脑身份或 ID 不匹配，已拒绝连接。请先核实电脑。";}
+          catch(DirectPath.Failure ex){reason=ex.getMessage();}
           catch(ConnectException|UnknownHostException ex) { reason=invitation.personal?"请检查地址和网络，并在电脑开启密码通道":"连接失败，请核对地址并先在电脑允许连接"; }
           catch(SocketTimeoutException ex){ reason="连接超时，请检查网络后重新配对"; }
           catch(GeneralSecurityException ex){ recoverable=false;reason=invitation.personal?"身份验证失败，请检查个人密码和手机授权":"身份校验失败，请重新交换配对码"; }
@@ -259,9 +278,9 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
                 (reason.startsWith("对端")||reason.startsWith("连接已关闭")||reason.startsWith("连接超时")))
                 reason=ready?"连接已中断，可再次点击个人密码连接":"请核对个人密码、电脑授权和通道状态";
             if(invitation.internet&&!connected&&reason.startsWith("请核对个人密码"))
-                reason="互联网未连通，请确认电脑显示「互联网在线」，并检查两端网络";
+                reason="直连未建立，请检查手机网络及电脑「跨网帮助」";
             if(enroll && !ready && reason.startsWith("请核对个人密码"))
-                reason="绑定未完成，请核对密码和授权，并将电脑端更新至 1.3.0 或以上";
+                reason="绑定未完成，请核对密码和授权，并将电脑端更新至 1.4.0 或以上";
             boolean allow=retry||recoverable, failed=verifying;
             String message=failed?"验证未通过，请核对两端的个人密码和电脑状态":
                 retry?"重连未完成，请检查网络、个人密码和电脑状态":reason;
@@ -297,7 +316,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
             if(closed)return;
             long now=SystemClock.elapsedRealtime();
             int fps=Math.round(1000f*frames/(now-window));
-            stats.setText((height==720?"省流  ":"")+height+"p  ·  "+fps+" fps  ·  "+ping+" ms");
+            stats.setText((invitation.internet?"直连  ":"")+height+"p  ·  "+fps+" fps  ·  "+ping+" ms");
             if(android.util.Log.isLoggable("MyRemotePerf",android.util.Log.DEBUG))
                 android.util.Log.d("MyRemotePerf",height+","+frames+","+(now-window)+","+ping);
             stats.setTextColor(fps>30?0xff8de7cd:0xffffd495);

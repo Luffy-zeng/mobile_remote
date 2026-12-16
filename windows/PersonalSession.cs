@@ -40,19 +40,19 @@ internal static class PersonalSession
                         // Renew outbound relay registration before its idle timeout.
                         ready = true;
                         if (relay) limit.CancelAfter(TimeSpan.FromSeconds(115));
-                        report("密码通道 · " + (opt.Internet ? "互联网在线" : relay ? "中继在线" : "直连在线") +
+                        report("密码通道 · " + (opt.Internet ? "直连已就绪 · UDP 44230" : relay ? "中继在线" : "直连在线") +
                             (host.HasPhone ? "，等待已授权手机连接。" : "，首次连接请在此核对手机。"));
                     }
                     using var pipe = opt.Internet
-                        ? await InternetStream.Accept(host, Ready, ct)
+                        ? await InternetStream.Accept(host, opt.Direct ?? DirectRoute.Detect(opt.Local), Ready, ct)
                         : await Session.Open(opt, Port, Ready, ct, trust);
                     joined = true;
                     limit.CancelAfter(TimeSpan.FromSeconds(12));
                     report("密码通道 · 正在核验个人密码和手机身份…");
                     using var channel = await Channel.Personal(pipe.Stream, key, host.Identity, ct);
                     var config = await channel.Receive(ct);
-                    if (config is not [3, <= 1, 3 or 4]) throw new InvalidDataException();
-                    bool enroll = config[2]==4;
+                    if (config is not [3, <= 1, 3 or 4 or 5]) throw new InvalidDataException();
+                    bool enroll = config[2] is 4 or 5;
                     if (enroll && (opt.Internet || relay || factory)) throw new CryptographicException();
                     bool first = !host.HasPhone;
                     if (first)
@@ -69,14 +69,14 @@ internal static class PersonalSession
                     {
                         if (enroll) {
                             route=host.HasInternet ? host.CopyInternetKey() : RandomNumberGenerator.GetBytes(64);
-                            await channel.Send(7,route,ct);
+                            if(config[2]==5) {
+                                var direct=opt.Direct ?? DirectRoute.Detect(opt.Local);
+                                byte[] material=[..route, 2, ..DirectRoute.Pack(direct.Advertise)];
+                                try {await channel.Send(7,material,ct);}
+                                finally {CryptographicOperations.ZeroMemory(material);}
+                            } else await channel.Send(7,route,ct);
                         }
-                        if(channel.Internet is { } transport){
-                            // Choose a profile before configuring the decoder. Allow time
-                            // for Iroh to upgrade from its initial relay to a direct path.
-                            for(int i=0;i<20 && !transport.Direct;i++)await Task.Delay(100,ct);
-                            channel.Limited=!transport.Direct;
-                        }
+                        if(opt.Internet && channel.Internet?.Direct!=true)throw new CryptographicException();
                         await Session.Configure(channel, opt, 3, ct);
                         ct.ThrowIfCancellationRequested();
                         if (first || (enroll && !host.HasInternet)) host.Remember(channel.PeerIdentity,route);
@@ -86,7 +86,7 @@ internal static class PersonalSession
                     cancel.ThrowIfCancellationRequested();
                     rejected = 0;
                     authorized = true;
-                    await (share ?? Session.StreamDesktop)(channel, channel.Limited ? 720 : config[1]==1 ? 1440 : 1080, report, cancel);
+                    await (share ?? Session.StreamDesktop)(channel, config[1]==1 ? 1440 : 1080, report, cancel);
                     report("密码通道 · 本次共享已结束，正在恢复等待。");
                 }
                 catch (Exception e) when (!cancel.IsCancellationRequested && !authorized &&
@@ -97,7 +97,7 @@ internal static class PersonalSession
                         if (ready && e is OperationCanceledException) continue;
                         if (!relay && e is SocketException { SocketErrorCode: SocketError.AddressAlreadyInUse })
                             throw new InvalidOperationException("密码端口 44229 已占用，请关闭重复的电脑端。");
-                        report(opt.Internet ? "密码通道 · 互联网离线，正在重试。请检查网络能否访问 Iroh 服务。" :
+                        report(opt.Internet ? "密码通道 · 直连未就绪，请检查网卡地址和 UDP 44230 占用，正在重试。" :
                             relay ? "密码通道 · 中继离线，正在重试。请检查域名、网络与访问密钥。" :
                             "密码通道 · 所选网卡暂不可用，正在重试。");
                         await Task.Delay(3000, cancel);

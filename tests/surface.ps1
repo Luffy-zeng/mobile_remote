@@ -1,7 +1,7 @@
-param([Parameter(Mandatory)][ValidateSet(720,1080,1440)][int]$Height,[Parameter(Mandatory)][string]$Serial,[switch]$Recovered,[switch]$Personal,[switch]$Internet)
+param([Parameter(Mandatory)][ValidateSet(720,1080,1440)][int]$Height,[Parameter(Mandatory)][string]$Serial,[switch]$Recovered,[switch]$Personal,[switch]$Internet,[switch]$Delayed)
 Set-Location (Split-Path $PSScriptRoot -Parent)
 if ($Recovered -and $Serial -notmatch '^emulator-[0-9]+$'){throw 'Use only a test emulator'}
-$name=if($Internet){"internet-$Height"}elseif($Personal){"personal-$Height"}elseif($Recovered){"recovered-$Height"}else{"surface-$Height"}
+$name=if($Delayed){"delayed14-$Height"}elseif($Internet){"direct14-$Height"}elseif($Personal){"personal-$Height"}elseif($Recovered){"recovered-$Height"}else{"surface-$Height"}
 $layer=adb -s $Serial shell dumpsys SurfaceFlinger --list | Where-Object {$_ -like 'SurfaceView*myremote*BLAST*'} | Select-Object -First 1
 if (!$layer){throw 'No active video surface'}
 $times=@(for($i=0; $i -lt 28; $i++){

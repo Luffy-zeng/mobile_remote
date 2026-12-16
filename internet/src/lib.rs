@@ -1,12 +1,12 @@
 //! One authenticated Iroh QUIC stream per foreground My Remote channel.
 //! No IP forwarding, local TCP proxy, port mapping, public lookup or logging.
-use iroh::{Endpoint, EndpointAddr, RelayUrl, RelayMode, SecretKey, EndpointId,
+use iroh::{Endpoint, EndpointAddr, RelayMode, SecretKey, EndpointId,
     endpoint::{presets, Connection, SendStream, RecvStream}};
-use std::{collections::HashMap, sync::{Arc, OnceLock, Mutex, atomic::{AtomicI32,Ordering::*}}, time::Duration};
+use std::{net::{IpAddr,Ipv6Addr,SocketAddr}, collections::HashMap, sync::{Arc, OnceLock, Mutex, atomic::{AtomicI32,Ordering::*}}, time::Duration};
 use tokio::{runtime::Runtime, sync::{Mutex as AsyncMutex, Notify}, time::timeout};
 #[cfg(target_os="android")]
 use zeroize::Zeroizing;
-const ALPN: &[u8] = b"my-remote/desktop/1";
+const ALPN: &[u8] = b"my-remote/desktop/direct/2";
 const MAX: usize = 2_097_200;
 
 struct Link {
@@ -28,28 +28,29 @@ fn rt() -> Option<&'static Runtime> {
 fn get(id:i32)->Option<Arc<Link>> {table().lock().ok()?.get(&id).cloned()}
 
 async fn accept(ep:&Endpoint, peer:EndpointId, l:&Link) -> Result<Connection,i32> {
+    l.status.store(1,Release);
     loop {
-        timeout(Duration::from_secs(18),ep.online()).await.map_err(|_|-2)?;
-        l.status.store(1,Release);
-        let incoming=match timeout(Duration::from_secs(8),ep.accept()).await {
-            Ok(Some(i))=>i,
-            Ok(None)=>return Err(-2),
-            Err(_)=>continue
-        };
-        if let Ok(Ok(c))=timeout(Duration::from_secs(6),incoming).await {
+        let incoming=ep.accept().await.ok_or(-2)?;
+        // The QUIC client proves its pinned transport identity before MR03.
+        // Do not allow an unknown endpoint to occupy the only application slot.
+        if let Ok(Ok(c))=timeout(Duration::from_secs(3),incoming).await {
             if c.remote_id()==peer {return Ok(c)}
             c.close(1u32.into(),b"");
         }
     }
 }
-async fn session(ep:&Endpoint, peer:EndpointId, relay:RelayUrl, host:bool, l:&Link) -> Result<(),i32>{
+async fn session(ep:&Endpoint, peer:EndpointId, addresses:&[SocketAddr], host:bool, l:&Link) -> Result<(),i32>{
     let connection=if host {
         accept(ep,peer,l).await?
     } else {
-        timeout(Duration::from_secs(18),ep.connect(EndpointAddr::new(peer).with_relay_url(relay),ALPN))
+        let mut target=EndpointAddr::new(peer);
+        for addr in addresses {target=target.with_ip_addr(*addr);}
+        timeout(Duration::from_secs(10),ep.connect(target,ALPN))
             .await.map_err(|_|-3)?.map_err(|_|-3)?
     };
     if connection.remote_id()!=peer {return Err(-4)}
+    if !connection.paths().iter().any(|p|p.is_selected() && p.is_ip()){return Err(-4)}
+    l.direct.store(1,Release);
     let (tx,rx)=timeout(Duration::from_secs(7),async {
         if host {
             let (tx,mut rx)=connection.accept_bi().await.map_err(|_|-3)?;
@@ -66,34 +67,48 @@ async fn session(ep:&Endpoint, peer:EndpointId, relay:RelayUrl, host:bool, l:&Li
     *l.tx.lock().await=Some(tx);
     *l.rx.lock().await=Some(rx);
     l.status.store(2,Release);
-    loop {
-        let direct=connection.paths().iter().any(|p|p.is_selected() && p.is_ip());
-        l.direct.store(i32::from(direct),Release);
-        tokio::select!{
-            _=connection.closed()=>return Err(-5),
-            _=tokio::time::sleep(Duration::from_millis(350))=>{}
-        }
-    }
+    connection.closed().await;
+    Err(-5)
 }
 
-async fn run(l:Arc<Link>, host:bool, key:SecretKey, peer:EndpointId) {
-    // Only the paired device knows which peer to contact. Minimal does not
-    // enable DNS/PKARR publishing. No UPnP/NAT-PMP feature is compiled in.
-    let relay:RelayUrl=match "https://aps1-1.relay.n0.iroh.link./".parse() {
-        Ok(v)=>v,Err(_)=>{l.status.store(-1,Release);return;}
-    };
+const PORT:u16=44230;
+fn addresses(raw:&[u8])->Option<Vec<SocketAddr>> {
+    if raw.is_empty() || raw.len()>64 || raw.len()%16!=0 {return None}
+    let mut out=Vec::new();
+    for chunk in raw.chunks_exact(16) {
+        let ip=IpAddr::V6(Ipv6Addr::from(<[u8;16]>::try_from(chunk).ok()?)).to_canonical();
+        if ip.is_unspecified() || ip.is_multicast() ||
+            matches!(ip,IpAddr::V4(v) if v.is_broadcast() || v.is_link_local()) ||
+            matches!(ip,IpAddr::V6(v) if v.is_unicast_link_local()) {return None}
+        let addr=SocketAddr::new(ip,PORT);
+        if !out.contains(&addr){out.push(addr);}
+    }
+    Some(out)
+}
+
+async fn run(l:Arc<Link>, host:bool, key:SecretKey, peer:EndpointId, targets:Vec<SocketAddr>) {
+    // No relay, address lookup, discovery publishing or automatic router mapping.
+    // Bounded unacknowledged data limits video backlog when the uplink slows.
+    let config=iroh::endpoint::QuicTransportConfig::builder().send_window(256*1024).build();
     let mut builder=Endpoint::builder(presets::Minimal).secret_key(key)
-        .relay_mode(RelayMode::custom([relay.clone()]));
-    if host {builder=builder.alpns(vec![ALPN.to_vec()]);}
-    // The explicit WAN smoke test must exercise relaying even on the same LAN.
-    #[cfg(any(test, feature="test-relay-only"))]
-    { builder=builder.clear_ip_transports(); }
+        .relay_mode(RelayMode::Disabled).clear_relay_transports().clear_address_lookup()
+        .portmapper_config(iroh::endpoint::PortmapperConfig::Disabled)
+        .net_report_config(iroh::endpoint::NetReportConfig::minimal())
+        .transport_config(config);
+    if host {
+        builder=builder.alpns(vec![ALPN.to_vec()]).clear_ip_transports();
+        for addr in &targets {
+            builder=match builder.bind_addr(*addr) {
+                Ok(b)=>b,Err(_)=>{l.status.store(-1,Release);return;}
+            };
+        }
+    }
     let ep=tokio::select!{
         _=l.stop.notified()=>return,
         b=builder.bind()=>match b{Ok(v)=>v,Err(_)=>{l.status.store(-1,Release);return;}}
     };
     let result=tokio::select!{
-        r=session(&ep,peer,relay,host,&l)=>r.err().unwrap_or(-5),
+        r=session(&ep,peer,&targets,host,&l)=>r.err().unwrap_or(-5),
         _=l.stop.notified()=>{
             // Flush a final authenticated disconnect where possible.
             let _=timeout(Duration::from_millis(350),async {
@@ -109,19 +124,21 @@ async fn run(l:Arc<Link>, host:bool, key:SecretKey, peer:EndpointId) {
     ep.close().await;
 }
 
-fn start(secret:&[u8;64], host:bool) -> i32 {
+fn start(secret:&[u8;64], host:bool, raw:&[u8]) -> i32 {
+    let Some(targets)=addresses(raw) else{return 0};
     static NEXT:AtomicI32=AtomicI32::new(1);
     let Some(runtime)=rt() else {return 0};
     let mut map=match table().lock(){Ok(m)=>m,Err(_)=>return 0};
     if map.len()>=4 || secret[..32]==secret[32..] {return 0}
-    let a=SecretKey::from_bytes(secret[..32].try_into().unwrap());
-    let b=SecretKey::from_bytes(secret[32..].try_into().unwrap());
+    // Keep direct-mode endpoints unlinkable to their old public rendezvous IDs.
+    let a=SecretKey::from_bytes(&blake3::derive_key("My Remote Direct v2 PC",&secret[..32]));
+    let b=SecretKey::from_bytes(&blake3::derive_key("My Remote Direct v2 phone",&secret[32..]));
     let (key,peer)=if host {(a,b.public())}else{(b,a.public())};
     let id=NEXT.fetch_add(1,Relaxed);
     let l=Arc::new(Link{status:AtomicI32::new(0),direct:AtomicI32::new(0),stop:Notify::new(),
         tx:AsyncMutex::new(None),rx:AsyncMutex::new(None)});
     map.insert(id,l.clone());
-    runtime.spawn(run(l,host,key,peer));
+    runtime.spawn(run(l,host,key,peer,targets));
     id
 }
 
@@ -163,9 +180,9 @@ mod win {
     use super::*;
     // All buffers are pinned by the managed caller only for the duration of each call.
     #[no_mangle]
-    pub unsafe extern "C" fn mr_host(secret:*const u8, len:i32)->i32{
-        if secret.is_null()||len!=64 {return 0}
-        start(&*secret.cast::<[u8;64]>(),true)
+    pub unsafe extern "C" fn mr_host(secret:*const u8, len:i32,raw:*const u8,n:i32)->i32{
+        if secret.is_null()||len!=64||raw.is_null()||!(16..=64).contains(&n) {return 0}
+        start(&*secret.cast::<[u8;64]>(),true,std::slice::from_raw_parts(raw,n as usize))
     }
     #[no_mangle]
     pub unsafe extern "C" fn mr_read(id:i32,b:*mut u8,n:i32)->i32{
@@ -182,55 +199,66 @@ mod win {
 #[cfg(target_os="android")]
 mod android;
 
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn wait(id:i32, goal:i32) {
+        for _ in 0..160 {
+            let state=mr_status(id);
+            if state==goal{return;}
+            assert!(state>=0,"failed with state {state}");
+            std::thread::sleep(Duration::from_millis(100));
+        }
+        panic!("deadline: {}",mr_status(id));
+    }
     #[test]
-    #[ignore="Contacts the public Iroh relay with ephemeral identities and synthetic bytes"]
-    fn relay_only() {
+    fn only_numeric_unicast(){
+        assert!(addresses(&[]).is_none());
+        assert!(addresses(&[0;15]).is_none());
+        assert!(addresses(&[0;16]).is_none());
+        assert!(addresses(&[255;16]).is_none());
+        assert!(addresses(&[1;80]).is_none());
+    }
+    #[test]
+    fn direct_only() {
         let mut keys=[0;64];
         keys[..32].copy_from_slice(&SecretKey::generate().to_bytes());
         keys[32..].copy_from_slice(&SecretKey::generate().to_bytes());
-        fn wait(id:i32,state:i32) {
-            for _ in 0..240 {
-                let s=mr_status(id);
-                if s==state {return}
-                if s<0 {panic!("link failed ({s})")}
+        let v4=std::net::Ipv4Addr::LOCALHOST.to_ipv6_mapped().octets();
+        let v6=Ipv6Addr::LOCALHOST.octets();
+        let binds=[v4,v6].concat();
+        for addr in [v6,v4] {
+            let host=start(&keys,true,&binds);
+            wait(host,1);
+            let mut wrong=keys;
+            wrong[32..].copy_from_slice(&SecretKey::generate().to_bytes());
+            let stranger=start(&wrong,false,&addr);
+            for _ in 0..120 {
+                assert_eq!(mr_status(host),1);
+                if mr_status(stranger)<0 {break}
                 std::thread::sleep(Duration::from_millis(100));
             }
-            panic!("link timed out at state {}",mr_status(id))
+            assert!(mr_status(stranger)<0);
+            mr_stop(stranger);
+            let phone=start(&keys,false,&addr);
+            wait(phone,2); wait(host,2);
+            assert_eq!(mr_direct(host),1);
+            for (src,dst) in [(host,phone),(phone,host)] {
+                assert_eq!(write(src,b"test"),4);
+                let mut data=[0;4];let mut n=0;
+                while n<4 {let r=read(dst,&mut data[n..],5000);assert!(r>0);n+=r as usize;}
+                assert_eq!(&data,b"test");
+            }
+            let payload=vec![42u8;1024*1024];
+            let send=std::thread::spawn(move||write(host,&payload));
+            let mut data=vec![0u8;1024*1024];let mut n=0;
+            while n<data.len(){let r=read(phone,&mut data[n..],3000);assert!(r>0);n+=r as usize;}
+            assert_eq!(send.join().unwrap(),data.len() as i32);
+            assert!(data.iter().all(|b|*b==42));
+            mr_stop(phone);mr_stop(host);
+            assert!(mr_status(phone)<0&&mr_status(host)<0);
+            std::thread::sleep(Duration::from_millis(600));
         }
-        let host=start(&keys,true);
-        wait(host,1);
-        let mut wrong=keys;
-        wrong[32..].copy_from_slice(&SecretKey::generate().to_bytes());
-        let denied=start(&wrong,false);
-        for _ in 0..240 {
-            assert_eq!(mr_status(host),1);
-            if mr_status(denied)<0 {break}
-            std::thread::sleep(Duration::from_millis(100));
-        }
-        assert!(mr_status(denied)<0);
-        mr_stop(denied);
-        let phone=start(&keys,false);
-        wait(phone,2); wait(host,2);
-        assert_eq!(mr_direct(host),0);
-        for (src,dst) in [(host,phone),(phone,host)] {
-            assert_eq!(write(src,b"test"),4);
-            let mut data=[0;4];
-            let mut n=0;
-            while n<4 {let r=read(dst,&mut data[n..],5000);assert!(r>0);n+=r as usize;}
-            assert_eq!(&data,b"test");
-        }
-        let start=std::time::Instant::now();
-        let mut payload=vec![42u8;96*1024];
-        assert_eq!(write(host,&payload),payload.len() as i32);
-        let mut done=0;
-        while done<payload.len(){
-            let n=read(phone,&mut payload[done..],12000);assert!(n>0);done+=n as usize;
-        }
-        eprintln!("Synthetic 96 KiB in {:?}, {:.1} kbit/s",start.elapsed(), done as f64*0.008/start.elapsed().as_secs_f64());
-        mr_stop(phone);mr_stop(host);
-        assert!(mr_status(phone)<0&&mr_status(host)<0);
     }
 }

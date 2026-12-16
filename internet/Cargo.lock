@@ -1460,8 +1460,9 @@ dependencies = [
 
 [[package]]
 name = "mrnet"
-version = "1.3.0"
+version = "1.4.0"
 dependencies = [
+ "blake3",
  "iroh",
  "jni-sys 0.3.1",
  "tokio",

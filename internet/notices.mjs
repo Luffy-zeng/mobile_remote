@@ -1,5 +1,5 @@
 // Assemble third-party license files locally from Cargo's locked source tree.
-import {readFileSync,readdirSync,statSync,writeFileSync} from 'node:fs';
+import {mkdirSync,readFileSync,readdirSync,statSync,writeFileSync} from 'node:fs';
 import {dirname,join} from 'node:path';
 const meta=JSON.parse(readFileSync(process.argv[2],'utf8').replace(/^\uFEFF/,''));
 const items=meta.packages.filter(p=>p.source).sort((a,b)=>a.name.localeCompare(b.name));
@@ -21,4 +21,6 @@ for (const p of items) {
   }
 }
 for(const [text,packages] of texts)rows.push('','='.repeat(76),...packages,'',text);
-writeFileSync('dist/ThirdPartyNotices.txt',rows.join('\n')+'\n');
+const out='dist/v'+meta.packages.find(p=>p.name==='mrnet'&&!p.source).version;
+mkdirSync(out,{recursive:true});
+writeFileSync(join(out,'ThirdPartyNotices.txt'),rows.join('\n')+'\n');

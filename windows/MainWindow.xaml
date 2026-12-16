@@ -133,7 +133,7 @@
         <Button Content="自建中继" x:Name="relay" Click="ChangeMode"/>
        </UniformGrid>
       </Border>
-      <Border x:Name="internetPanel" Background="#F0F5FF" CornerRadius="10" Padding="14,12" Visibility="Collapsed">
+      <Border x:Name="internetPanel" Margin="0,0,0,12" Background="#F0F5FF" CornerRadius="10" Padding="14,12" Visibility="Collapsed">
        <StackPanel>
         <TextBlock x:Name="internetState" Foreground="#1745B4" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap"/>
         <TextBlock x:Name="internetHelp" Foreground="#365178" FontSize="13" TextWrapping="Wrap" LineHeight="21" Margin="0,6,0,0"/>

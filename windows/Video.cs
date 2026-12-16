@@ -59,12 +59,41 @@ internal static class Video
     public static async Task Run(int height, int sourceW, int sourceH, bool testPattern,
         Func<byte[],string,Task> push, CancellationToken ct, InternetStream? internet = null)
     {
+        // A slower path sheds bitrate without changing the decoder dimensions.
+        var pressure=new SendPressure();
+        while (true) {
+            ct.ThrowIfCancellationRequested();
+            try {
+                await Encode(height, sourceW, sourceH, testPattern, push, ct, internet, pressure);
+                return;
+            } catch (Reconfigure) { ct.ThrowIfCancellationRequested(); }
+        }
+    }
+    sealed class Reconfigure : Exception { }
+    internal sealed class SendPressure
+    {
+        public int Step {get;private set;}
+        int samples,slow,good;
+        public bool Observe(double ms)
+        {
+            if(ms>=25)slow++;
+            if(++samples<60)return false;
+            int old=Step;
+            if(slow>=12){Step=Math.Min(2,Step+1);good=0;}
+            else if(slow<=1 && ++good>=30){Step=Math.Max(0,Step-1);good=0;}
+            else if(slow>1)good=0;
+            samples=slow=0;
+            return old!=Step;
+        }
+    }
+    static async Task Encode(int height, int sourceW, int sourceH, bool testPattern,
+        Func<byte[],string,Task> push, CancellationToken ct, InternetStream? internet, SendPressure pressure)
+    {
         string file = Encoder();
         int width = height * 16 / 9;
         string rate = height == 1440 ? "22M" : "12M";
-        bool limited=internet!=null && height==720;
-        int fps=limited?12:60;
-        if(internet!=null) rate=height==1440?"12M":"8M";
+        int fps=pressure.Step==2 ? 40 : 60;
+        if(internet!=null) rate=(height==1440 ? 12 : 8)/(1<<pressure.Step)+"M";
         bool native = width == sourceW && height == sourceH;
         string scale = native ? "" :
             $"scale={width}:{height}:force_original_aspect_ratio=decrease:force_divisible_by=2:flags=fast_bilinear,pad={width}:{height}:(ow-iw)/2:(oh-ih)/2,";
@@ -75,13 +104,8 @@ internal static class Video
         string nv = "-c:v h264_nvenc -preset p2 -tune ull -zerolatency 1 -delay 0 ";
         string sw = "-c:v libx264 -preset ultrafast -tune zerolatency -pix_fmt yuv420p ";
         var modes = new List<(string label, string options)>();
-        if(limited){
-            // Community relays can provide less than 100 kbit/s. Hardware
-            // encoders overshoot this small VBV even on synthetic test data.
-            sw="-c:v libx264 -preset veryfast -tune zerolatency -x264-params sliced-threads=0:threads=2 -pix_fmt yuv420p ";
-        }
-        if (!limited && (native || testPattern)) modes.Add(("NVENC", capture + nv));
-        if (!testPattern && !limited)
+        if (native || testPattern) modes.Add(("NVENC", capture + nv));
+        if (!testPattern)
         {
             modes.Add(("NVENC", capture + filter + nv));
             modes.Add(("Quick Sync", capture + filter + "-c:v h264_qsv -preset veryfast -async_depth 1 -look_ahead 0 "));
@@ -95,7 +119,7 @@ internal static class Video
         {
             ct.ThrowIfCancellationRequested();
             var args = "-nostdin -hide_banner -loglevel error " + mode.options +
-                (limited?"-g 72 -bf 0 -b:v 31k -maxrate 34k -bufsize 30k ":$"-g 30 -bf 0 -b:v {rate} -maxrate {rate} -bufsize 1M ")+
+                $"-g 30 -bf 0 -b:v {rate} -maxrate {rate} -bufsize 1M "+
                 "-bsf:v h264_metadata=aud=insert -flush_packets 1 -f h264 pipe:1";
             var start = new ProcessStartInfo(file, args) {
                 CreateNoWindow = true, UseShellExecute = false,
@@ -113,7 +137,10 @@ internal static class Video
                 {
                     timer.CancelAfter(TimeSpan.FromSeconds(6));
                     streaming = true;
-                    await push(frame, internet==null ? mode.label : (internet.Direct ? "互联网直连" : "公网中继")+(limited?" · 省流":""));
+                    long started=Stopwatch.GetTimestamp();
+                    await push(frame, internet==null ? mode.label : $"互联网直连 · {rate}");
+                    if(internet!=null && pressure.Observe(Stopwatch.GetElapsedTime(started).TotalMilliseconds))
+                        throw new Reconfigure();
                 }
                 ct.ThrowIfCancellationRequested();
                 if (streaming) throw new IOException("桌面采集中断，请检查显示器和登录状态。");

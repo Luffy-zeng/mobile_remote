@@ -12,7 +12,8 @@ internal static class PersonalTests
     public static async Task<int> Run(string mode, int port)
     {
         bool emulator = mode.StartsWith("android");
-        bool wan = mode=="android-internet";
+        bool delayed = mode=="android-delayed";
+        bool wan = mode=="android-internet" || delayed;
         using var localDone = new CancellationTokenSource();
         string name = Path.GetFullPath($".work/personal-test-{Guid.NewGuid():N}");
         string profile = name + ".bin", secret = name + ".pw";
@@ -33,9 +34,10 @@ internal static class PersonalTests
         if(wan)pw.Save("DemoSession953");
         else if(!emulator)pw.Save("Test-Remote-专题321");
         var opt = new Options(new Adapter("loopback", IPAddress.Loopback,"001122334455","192.0.2.255"),"","",relay,"","",access);
+        if(wan)opt=opt with { Direct=new DirectRoute([delayed?DelayedLoopback.Host:IPAddress.Loopback],[IPAddress.Parse("10.0.2.2")]) };
         void Report(string s)
         {
-            if (s.Contains("在线")) Console.WriteLine("READY");
+            if (s.Contains("在线") || s.Contains("直连已就绪")) Console.WriteLine("READY");
             if (s.Contains("验证失败") || s.Contains("已拒绝")) { ++attempts; Console.WriteLine("REJECTED"); }
             if (s.Contains("离线")) Console.WriteLine("Offline");
             if (s.EndsWith(" fps")) Console.WriteLine("FPS "+s.Split(' ')[^2]);
@@ -67,7 +69,10 @@ internal static class PersonalTests
                 }
                 else await Video.Run(height,height*16/9,height,true,async (frame,codec)=>{
                     await push(frame,codec);
-                    if(wan && frames==0)Console.WriteLine("PATH "+(channel.Internet==null?"LAN":channel.Internet.Direct?"DIRECT":"RELAY"));
+                    if(wan && frames==0){
+                        if(n>1 && channel.Internet?.Direct!=true)throw new Exception("Expected direct-only QUIC");
+                        Console.WriteLine("PATH "+(channel.Internet==null?"LAN":"DIRECT"));
+                    }
                     if(++frames==60)Console.WriteLine($"VIDEO {n}");
                 },token,channel.Internet);
             }
@@ -99,6 +104,7 @@ internal static class PersonalTests
                         if(System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
                             .Any(ep=>ep.Port==PersonalSession.Port))throw new Exception("Unexpected direct listener");
                         Console.WriteLine("INTERNET ONLY");
+                        await using var latency=delayed?new DelayedLoopback():null;
                         await PersonalSession.Run(opt with {Internet=true},restarted,pw,Report,Confirm,stop.Token,Share);
                     } else await PersonalSession.Run(opt,host,pw,Report,Confirm,stop.Token,Share,trust);
                 }
@@ -120,6 +126,12 @@ internal static class PersonalTests
             if(System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties().GetActiveTcpListeners()
                 .Any(ep=>ep.Port==PersonalSession.Port&&ep.Address.Equals(IPAddress.Loopback)))
                 throw new Exception("Password listener left open");
+            if(wan) {
+                static bool Bound()=>System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
+                    .GetActiveUdpListeners().Any(ep=>ep.Port==DirectRoute.Port && IPAddress.IsLoopback(ep.Address));
+                for(int i=0;i<50 && Bound();i++)await Task.Delay(100);
+                if(Bound())throw new Exception("Direct QUIC listener left open");
+            }
             Console.WriteLine("PASS personal "+mode+" trust persisted, revoke, tamper rejection, closed listener");
             return 0;
         }

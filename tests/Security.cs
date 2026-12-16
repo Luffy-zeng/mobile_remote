@@ -20,6 +20,20 @@ internal static class Security
         .GetActiveTcpListeners().Any(e => e.Address.Equals(IPAddress.Loopback) && e.Port == Session.Port);
     public static async Task<int> Run()
     {
+        foreach (var ip in new[]{"0.0.0.0","127.0.0.1","100.64.1.1","100.127.255.254","169.254.0.1","172.28.0.1",
+            "10.3.2.1","192.168.1.1","192.0.2.1","198.51.100.42","203.0.113.7","2001:db8::1","::1","fc00::2","fe80::2","ff02::1"})
+            if(DirectRoute.Global(IPAddress.Parse(ip)))throw new Exception("Non-public address selected");
+        foreach(var ip in new[]{"1.1.1.1","2606:4700:4700::1111"})
+            if(!DirectRoute.Global(IPAddress.Parse(ip)))throw new Exception("Global address suppressed");
+        var pressure=new Video.SendPressure();
+        for(int step=0;step<2;step++)
+        {
+            for(int i=0;i<59;i++)if(pressure.Observe(55))throw new Exception("Premature rate change");
+            if(!pressure.Observe(55) || pressure.Step!=step+1)throw new Exception("Backpressure ignored");
+        }
+        for(int i=0;i<3600;i++)pressure.Observe(1);
+        if(pressure.Step!=0)throw new Exception("Quality did not recover");
+        Console.WriteLine("PASS: public address selection, backpressure step-down and recovery");
         string profile = Path.GetFullPath($".work/lock-test-{Guid.NewGuid():N}");
         try
         {

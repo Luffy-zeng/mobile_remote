@@ -47,7 +47,7 @@ internal sealed class InternetStream : Stream
         });
         [DllImport("kernel32.dll", ExactSpelling=true, CharSet=CharSet.Unicode)]
         private static extern IntPtr LoadLibraryExW(string path,IntPtr file,uint flags);
-        [DllImport(Module)] internal static extern int mr_host([In] byte[] key,int n);
+        [DllImport(Module)] internal static extern int mr_host([In] byte[] key,int n,[In] byte[] targets,int size);
         [DllImport(Module)] internal static extern int mr_status(int id);
         [DllImport(Module)] internal static extern int mr_direct(int id);
         [DllImport(Module)] internal static extern void mr_stop(int id);
@@ -58,12 +58,14 @@ internal sealed class InternetStream : Stream
     int id;
     InternetStream(int handle) => id = handle;
     public bool Direct => Native.mr_direct(Volatile.Read(ref id)) == 1;
-    public static async Task<Session.Pipe> Accept(PersonalHost host, Action ready, CancellationToken ct)
+    public static async Task<Session.Pipe> Accept(PersonalHost host, DirectRoute route, Action ready, CancellationToken ct)
     {
         ct.ThrowIfCancellationRequested();
+        var bind=DirectRoute.Pack(route.Bind);
+        if(bind.Length==0)throw new InvalidOperationException("网卡不可用，请重新选择家庭网卡。");
         var key=host.CopyInternetKey();
         int handle;
-        try {handle=Native.mr_host(key,key.Length);}
+        try {handle=Native.mr_host(key,key.Length,bind,bind.Length);}
         finally {CryptographicOperations.ZeroMemory(key);}
         if(handle<=0) throw new IOException();
         var transport = new InternetStream(handle);
@@ -74,7 +76,7 @@ internal sealed class InternetStream : Stream
             {
                 ct.ThrowIfCancellationRequested();
                 int state=Native.mr_status(handle);
-                if(state<0) throw new IOException();
+                if(state<0) throw new IOException("直连启动失败，请检查家庭网卡和 UDP 44230。");
                 if(state>=1 && !announced) {ready();announced=true;}
                 if(state==2) return new Session.Pipe(null,transport);
                 await Task.Delay(125,ct);

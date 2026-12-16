@@ -10,7 +10,6 @@ internal sealed class Channel : IDisposable
 {
     readonly Stream stream;
     internal InternetStream? Internet => stream as InternetStream;
-    internal bool Limited { get; set; }
     readonly AesGcm tx, rx;
     readonly byte[] ticket;
     public byte[] PeerIdentity { get; private init; } = [];

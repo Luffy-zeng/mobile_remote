@@ -44,7 +44,9 @@ internal static class Tests
             ((TextBlock)win.FindName("machine")).Text = "DESKTOP-MR";
             ((TextBlock)win.FindName("code")).Text = args[0].StartsWith("preview-personal")?"34BA 712C 85F0 429D":"3628 1590";
             var combo = (ComboBox)win.FindName("addresses");
-            combo.ItemsSource = new[] { "192.168.1.25   ·   以太网" }; combo.SelectedIndex = 0;
+            combo.ItemsSource = new[] { new Adapter("以太网",IPAddress.Parse("192.168.1.25"),"","") }; combo.SelectedIndex = 0;
+            if (args[0]=="preview-personal-internet")
+                ((TextBlock)win.FindName("internetState")).Text="检测到公网 IPv6 地址 · 待外网验证";
             var root = (FrameworkElement)win.Content;
             root.Measure(new Size(826,double.PositiveInfinity));
             root.Arrange(new Rect(0,0,826,root.DesiredSize.Height));

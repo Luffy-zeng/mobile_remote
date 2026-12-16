@@ -10,27 +10,31 @@ import java.util.concurrent.atomic.AtomicInteger;
 // record encryption are still mandatory before any frame or control message.
 final class InternetLink extends InputStream implements Channel.Link {
     static {System.loadLibrary("mrnet");}
-    private static native int open(Context application,byte[] secret);
+    private static native int open(Context application,byte[] secret,byte[] addresses);
     private static native int status(int id);
     private static native int transfer(int id,byte[] bytes,int from,int len,int timeout);
     private static native void stop(int id);
 
     private final AtomicInteger id;
     private volatile int timeout=12000;
-    InternetLink(Context ctx,byte[] secret) throws IOException {
-        int handle=open(ctx.getApplicationContext(),secret);
-        if(handle==0)throw new IOException("无法启动互联网模块");
+    InternetLink(Context ctx,byte[] secret,byte[] addresses) throws IOException {
+        int handle=open(ctx.getApplicationContext(),secret,addresses);
+        if(handle==0)throw new DirectPath.Failure("无法启动直连，请核对地址并更新两端");
         id=new AtomicInteger(handle);
     }
     public void connect() throws Exception {
-        long deadline=SystemClock.elapsedRealtime()+28000;
+        long deadline=SystemClock.elapsedRealtime()+13000;
         while(SystemClock.elapsedRealtime()<deadline){
             int state=status(id.get());
             if(state==2)return;
-            if(state<0)throw new IOException("互联网不可达");
+            if(state==-1)throw new DirectPath.Failure("本机无法启用 UDP，请检查手机网络权限");
+            if(state<0)throw unreachable();
             Thread.sleep(100);
         }
-        throw new SocketTimeoutException();
+        throw unreachable();
+    }
+    private static DirectPath.Failure unreachable(){
+        return new DirectPath.Failure("直连未建立。确认电脑等待直连，检查家庭地址是否变化、路由器和 Windows 是否允许 UDP 44230。");
     }
     public InputStream input(){return this;}
     public OutputStream output(){return new OutputStream(){

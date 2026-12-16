@@ -88,8 +88,32 @@ public final class GestureTest extends Instrumentation implements Touch.Target {
             prefs.edit().putString("route",(sealed.startsWith("A")?"B":"A")+sealed.substring(1)).commit();
             try{PersonalIdentity.loadRoute(prefs,fingerprint);throw new AssertionError("Tampered route accepted");}
             catch(java.security.GeneralSecurityException expected){}
+            byte[] direct=Arrays.copyOf(route,82);direct[65]=2;
+            byte[] ip=java.net.InetAddress.getByName("2001:db8::1").getAddress();
+            System.arraycopy(ip,0,direct,66,16);
+            PersonalIdentity.remember(prefs,fingerprint,"10.0.2.2",false,false,false,direct);
+            byte[] receivedRoute=PersonalIdentity.loadRoute(prefs,fingerprint);
+            if(!Arrays.equals(ip,DirectPath.resolve(receivedRoute,"",true)))throw new AssertionError("IPv6 delivery");
+            try{DirectPath.resolve(receivedRoute,"",false);throw new AssertionError("No IPv6 diagnosis missing");}
+            catch(DirectPath.Failure expected){}
+            try{DirectPath.resolve(payload,"",true);throw new AssertionError("Legacy route should require sync");}
+            catch(DirectPath.Failure expected){}
+            for(String value:new String[]{"10.0.2.2","127.0.0.1","100.64.1.1","fc00::1","fe80::1","ff02::1"}){
+                try{DirectPath.resolve(receivedRoute,value,true);throw new AssertionError("Nonpublic override");}
+                catch(DirectPath.Failure expected){}
+            }
+            for(String value:new String[]{"https://a.example","1.2.3.4:443","u@host.com","256.1.1.1","127.1","::1%test","-x.com"})
+                if(DirectPath.valid(value))throw new AssertionError("Accepted invalid target");
+            if(!DirectPath.valid("home.example.org")||!DirectPath.valid("2001:db8::23")||
+                DirectPath.resolve(receivedRoute,"192.0.2.6",false).length!=16)throw new AssertionError("Manual IP or name");
+            PersonalIdentity.overrideHost(prefs,"home.example.org");
+            if(prefs.getString("directHost","").contains("home.example.org")||
+               !PersonalIdentity.overrideHost(prefs).equals("home.example.org"))throw new AssertionError("Host override privacy");
+            prefs.edit().putString("pcPin",other).commit();
+            try{PersonalIdentity.overrideHost(prefs);throw new AssertionError("Wrong pin accepted");}
+            catch(java.security.GeneralSecurityException expected){}
             PersonalIdentity.forget(prefs);
-            if(prefs.contains("route")||prefs.contains("pcPin"))throw new AssertionError("Forgotten route retained");
+            if(prefs.contains("directHost")||prefs.contains("route")||prefs.contains("pcPin"))throw new AssertionError("Forgotten route retained");
             byte[] marker=("\u0004"+"001122334455|192.0.2.255|").getBytes(StandardCharsets.US_ASCII);
             Wake.remember(isolated,"relay.invalid",marker);
             String stored=prefs.getString("wake","");

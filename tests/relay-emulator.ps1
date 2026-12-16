@@ -31,7 +31,8 @@ try {
     & "$tools\aapt2.exe" compile --dir "$dir\res" -o "$dir\extra.zip"
     & "$tools\aapt2.exe" link -I $jar --manifest "$dir\AndroidManifest.xml" --rename-manifest-package cn.myremote.testrelay -o "$dir\app.apk" "$dir\base.zip" "$dir\extra.zip"
     if($LASTEXITCODE){throw 'Test resource compilation failed'}
-    $zip=[System.IO.Compression.ZipFile]::OpenRead("$pwd\dist\MyRemote.apk")
+    $version=([xml](Get-Content windows/MyRemote.csproj -Raw)).Project.PropertyGroup.Version
+    $zip=[System.IO.Compression.ZipFile]::OpenRead("$pwd\dist\v$version\MyRemote.apk")
     try {[System.IO.Compression.ZipFileExtensions]::ExtractToFile($zip.GetEntry('classes.dex'),"$dir\classes.dex")}
     finally {$zip.Dispose()}
     jar uf "$dir\app.apk" -C $dir classes.dex

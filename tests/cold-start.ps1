@@ -1,7 +1,7 @@
 # Disposable emulator only, default password and an unbound test app.
 param([Parameter(Mandatory)][ValidatePattern('^emulator-[0-9]+$')][string]$Serial,
       [int]$RelayPort=0,[switch]$Internet,[switch]$Measure,[ValidateRange(0,150)][int]$WaitSeconds=0,
-      [ValidateSet(1080,1440)][int]$InternetHeight=1080)
+      [ValidateSet(1080,1440)][int]$InternetHeight=1080,[switch]$Delayed)
 $ErrorActionPreference='Stop'
 Set-Location (Split-Path $PSScriptRoot -Parent)
 if((adb -s $Serial shell wm size) -notmatch '1080x2280' -or (adb -s $Serial shell wm density) -notmatch '420') {
@@ -9,7 +9,8 @@ if((adb -s $Serial shell wm size) -notmatch '1080x2280' -or (adb -s $Serial shel
 }
 $package=if($RelayPort){'cn.myremote.testrelay'}else{'cn.myremote'}
 if($Internet -and $RelayPort){throw 'Select one route'}
-$mode=if($Internet){'android-internet'}elseif($RelayPort){'android-relay'}else{'android-direct'}
+if($Delayed -and !$Internet){throw 'Delay applies to internet tests only'}
+$mode=if($Delayed){'android-delayed'}elseif($Internet){'android-internet'}elseif($RelayPort){'android-relay'}else{'android-direct'}
 $log="$pwd\.work\cold-$mode"
 $accept="$pwd\.work\personal.accept"
 function Get-MirrorPage {
@@ -125,11 +126,16 @@ try {
     if(!$view.Contains(' fps')){throw 'No rendering on cold start'}
     if ($Measure){
         $start=(adb -s $Serial shell date '+%m-%d_%H:%M:%S.000').Replace('_',' ')
-        $height=if($view.Contains('720p')){720}elseif($view.Contains('1440p')){1440}elseif($view.Contains('1080p')){1080}else{throw 'Unknown video size'}
-        if($Internet -and $height -ne 720 -and $height -ne $InternetHeight){throw 'Unexpected internet resolution'}
-        & ./tests/surface.ps1 -Serial $Serial -Height $height -Personal -Internet:$Internet
+        $height=if($view.Contains('1440p')){1440}elseif($view.Contains('1080p')){1080}else{throw 'Unknown video size'}
+        if($Internet -and ($height -ne $InternetHeight -or !$view.Contains('直连'))){throw 'Unexpected internet resolution'}
+        & ./tests/surface.ps1 -Serial $Serial -Height $height -Personal -Internet:$Internet -Delayed:$Delayed
         $lines=adb -s $Serial logcat -T "$start" -s MyRemotePerf:D -v raw -d | Where-Object {$_ -match '^\d+,\d+,\d+,\d+'}
         $lines | Set-Content "$log.csv"
+        if($Delayed){
+            $lines|Set-Content "docs/decode-delayed14-$height.csv"
+            $echo=@($lines|ForEach-Object {[int]($_ -split ',')[3]})
+            if($echo.Count -lt 20 -or ($echo|Measure-Object -Average).Average -lt 40){throw 'Delay was not applied'}
+        }elseif($Internet){$lines|Set-Content "docs/decode-direct14-$height.csv"}
         $lines | ForEach-Object {$row=$_ -split ','; 1000*$row[1]/[double]$row[2]} | Measure-Object -Average -Minimum -Maximum | Format-List Count,Average,Minimum,Maximum
     }
     adb -s $Serial shell "input tap 605 1078; sleep 0.7; input tap 979 123"

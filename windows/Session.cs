@@ -34,6 +34,7 @@ internal record Adapter(string Name, IPAddress IP, string Mac, string Broadcast)
 internal record Options(Adapter Local, string Pc, string Phone, string Relay, string Room, string WakeKey, string AccessKey)
 {
     public bool Internet { get; init; }
+    public DirectRoute? Direct { get; init; }
     public override string ToString() => "My Remote session";
 }
 internal static class Session
@@ -134,7 +135,7 @@ internal static class Session
     internal static async Task Configure(Channel channel, Options opt, int capability, CancellationToken ct)
     {
         var prefix = capability == 0 ? "" : ((char)capability).ToString();
-        var wake = opt.Internet ? new byte[]{3, (byte)(channel.Limited ? 1 : 0)} :
+        var wake = opt.Internet ? new byte[]{3, 2} :
             Encoding.ASCII.GetBytes(prefix + $"{opt.Local.Mac}|{opt.Local.Broadcast}|{opt.WakeKey}");
         try { await channel.Send(4, wake, ct); }
         finally { CryptographicOperations.ZeroMemory(wake); }

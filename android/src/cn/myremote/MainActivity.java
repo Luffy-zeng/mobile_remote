@@ -52,7 +52,7 @@ public final class MainActivity extends Ui {
     private TextView local, relay, small, high, code, hostLabel, status, wake;
     private boolean online, qhd, personalMode;
     private boolean internet;
-    private TextView internetTab, internetInfo;
+    private TextView internetTab, internetInfo, directHost;
     private TextView pairTab, personalTab, pcLabel, connectButton, change, instruction;
     private SharedPreferences prefs;
     private static final int MUTED=0xffe8effb;
@@ -114,6 +114,7 @@ public final class MainActivity extends Ui {
         hostLabel=add(card,label("电脑地址",14,INK,true),-2,17);
         internetInfo=add(card,label("",13,SUB,false),-2,8);
         internetInfo.setLineSpacing(dp(4),1);
+        directHost=add(card,button("直连地址 · 自动",BLUE,CLOUD,v->editHost()),38,7);
         address=add(card,field("",255,false),46,7);
         room=add(card,field("电脑端的 10 位房间号",32,false),46,8);
         pcLabel=add(card,label("电脑配对码",14,INK,true),-2,14);
@@ -135,9 +136,34 @@ public final class MainActivity extends Ui {
         quality(prefs.getBoolean("qhd",false));
         content(scroll,false);
     }
+    private void editHost(){
+        EditText input=field("留空使用电脑同步的地址",253,false);
+        input.setSaveEnabled(false);
+        input.setImeOptions(android.view.inputmethod.EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        try{input.setText(PersonalIdentity.overrideHost(prefs));}
+        catch(Exception ex){status.setText("保存的地址已失效，请重新保存");}
+        LinearLayout panel=stack(false);
+        panel.setPadding(dp(22),dp(14),dp(22),dp(8));
+        add(panel,label("一般留空即可。地址变化或使用公网 IPv4 转发时，填自家公网 IP 或 DDNS 域名，不填端口。仅填写域名时需要系统 DNS 解析。",14,SUB,false),-2,0);
+        add(panel,input,48,10);
+        AlertDialog dialog=new AlertDialog.Builder(this).setTitle("直连地址 · UDP 44230")
+            .setView(panel).setPositiveButton("保存",null).setNegativeButton("取消",null)
+            .setNeutralButton("恢复自动",null).create();
+        protect(dialog.getWindow(),panel);
+        dialog.show();
+        dialog.getButton(AlertDialog.BUTTON_NEUTRAL).setOnClickListener(v->input.setText(""));
+        dialog.getButton(AlertDialog.BUTTON_POSITIVE).setOnClickListener(v->{
+            String value=input.getText().toString().trim();
+            if(!DirectPath.valid(value)){input.setError("只填公网地址或域名");return;}
+            try{
+                PersonalIdentity.overrideHost(prefs,value);
+                dialog.dismiss();internetMode();
+            }catch(Exception ex){input.setError("保存失败，请重新绑定");}
+        });
+    }
     private void networkHelp(){
-        new AlertDialog.Builder(this).setTitle("不同网络怎么连？")
-            .setMessage("出门前将两端更新到 1.3.0 或以上，设置相同的自定义密码。\n\n在家里用「个人密码连接」和「局域网」成功连接一次。断开后，在电脑关闭局域网通道，选择「互联网」并开启。\n\n电脑显示互联网在线后，手机选「互联网」即可，无需填写 IP。网络切换后如有中断，请重新点击连接。也可用自建中继。")
+        new AlertDialog.Builder(this).setTitle("只用自家网络直连")
+            .setMessage("两端升级至 1.4.0，在家设置相同的自定义密码，用「个人密码连接 → 局域网」连一次。手机会加密保存电脑同步的公网地址。\n\n断开后电脑关闭局域网通道，再开启「互联网」直连。点电脑「跨网帮助」查看所选网卡与 UDP 44230 入站设置。\n\n手机关闭 Wi-Fi，用移动数据点击连接。没有可达的家庭公网地址时无法跨网直连，本模式不使用公共节点或中继。")
             .setPositiveButton("知道了",null).show();
     }
     private void method(boolean personal){
@@ -190,7 +216,36 @@ public final class MainActivity extends Ui {
         }
         recovery.setVisibility(View.GONE);
     }
-    @Override protected void onResume(){super.onResume();updateRecovery();}
+    private final android.net.ConnectivityManager.NetworkCallback networks =
+        new android.net.ConnectivityManager.NetworkCallback(){
+            @Override public void onLinkPropertiesChanged(android.net.Network n,android.net.LinkProperties p){
+                runOnUiThread(()->refreshInternetHint());
+            }
+            @Override public void onLost(android.net.Network n){runOnUiThread(()->refreshInternetHint());}
+        };
+    private boolean observing;
+    @Override protected void onStart(){
+        super.onStart();
+        try {
+            getSystemService(android.net.ConnectivityManager.class).registerDefaultNetworkCallback(networks);
+            observing=true;
+        }catch(RuntimeException unavailable){observing=false;}
+    }
+    @Override protected void onStop(){
+        if(observing){
+            getSystemService(android.net.ConnectivityManager.class).unregisterNetworkCallback(networks);
+            observing=false;
+        }
+        super.onStop();
+    }
+    private void refreshInternetHint(){
+        if(!internet || isDestroyed() || !bound())return;
+        android.net.ConnectivityManager manager=getSystemService(android.net.ConnectivityManager.class);
+        String network=manager.getActiveNetwork()==null?"手机未联网":
+            (isCellular()?"移动数据":"当前网络")+(DirectPath.hasIPv6(this)?" · 检测到 IPv6":" · 未检测到公网 IPv6，可用家庭公网 IPv4");
+        internetInfo.setText(network+"\n仅连接家中电脑，请确认电脑显示「等待直连」。");
+    }
+    @Override protected void onResume(){super.onResume();updateRecovery();refreshInternetHint();}
     @Override protected void onDestroy(){
         retry.removeCallbacks(tick);
         if(passwordDialog!=null)passwordDialog.dismiss();
@@ -261,6 +316,7 @@ public final class MainActivity extends Ui {
         internet=false;
         internetTab.setBackground(bg(CLOUD,9));internetTab.setTextColor(SUB);
         internetInfo.setVisibility(View.GONE);
+        directHost.setVisibility(View.GONE);
         address.setVisibility(View.VISIBLE);
         connectButton.setText(personalMode?"用个人密码连接":"连接电脑");
         online=relayMode; choose(local,relay,online,true);
@@ -283,11 +339,15 @@ public final class MainActivity extends Ui {
         }
         internetTab.setTextColor(BLUE);internetTab.setBackground(bg(WHITE,9));
         address.setVisibility(View.GONE);room.setVisibility(View.GONE);
-        hostLabel.setText(bound()?"已绑定电脑  ·  无需填写 IP":"首次使用，请先绑定电脑");
+        boolean manual=prefs.contains("directHost");
+        hostLabel.setText(bound()?(manual?"已绑定电脑  ·  手动地址":"已绑定电脑  ·  无需填写 IP"):"首次使用，请先绑定电脑");
+        directHost.setVisibility(bound()?View.VISIBLE:View.GONE);
+        directHost.setText(manual?"直连地址 · 已指定":"直连地址 · 自动");
         internetInfo.setVisibility(View.VISIBLE);
-        internetInfo.setText(bound()?"通过 Iroh 公共服务会合，优先直连，必要时转发加密数据。服务可见 IP、网络标识和连接时间。"
-            :"两端设置相同的自定义密码。在家中用局域网连接一次，再在电脑选择「互联网」并开启。");
-        status.setText(bound()?"确认电脑显示「互联网在线」后再连接":"出厂密码无法用于互联网连接");
+        internetInfo.setText(bound()?"手机直接连接家中电脑，无服务器、无中继。请确认电脑显示「等待直连」。"
+            :"两端设置相同的自定义密码，在家用新版局域网个人密码连接一次。");
+        refreshInternetHint();
+        status.setText(bound()?"无服务器、无中继 · 离家前请用移动数据试连":"出厂密码无法用于互联网连接");
         connectButton.setText(bound()?"通过互联网连接":"转到局域网绑定");
     }
     private void quality(boolean highRes){ qhd=highRes; choose(small,high,qhd,false); }

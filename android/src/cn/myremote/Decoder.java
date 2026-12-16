@@ -46,7 +46,7 @@ final class Decoder implements Closeable {
     }
 
     // Keep H.264 reference pictures, but submit only the freshest available output.
-    private void drain(){
+    void drain(){
         int latest=-1;
         while(true){
             int index=codec.dequeueOutputBuffer(info,0);

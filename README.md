@@ -1,22 +1,22 @@
 # My Remote
 
-用 Android 手机查看并操作已授权的 Windows 主屏幕。把手机当作触摸板和键盘，在同一网络下直接连接，外出时也能用移动数据连接家里的电脑。
+用 Android 手机查看并操作已授权的 Windows 主屏幕。把手机当作触摸板和键盘，在同一网络下直接连接，外出时可通过移动数据直连具备公网入口的家庭电脑。
 
-**[下载 Windows 版](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.3.0/MyRemote.exe) · [下载 Android 版](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.3.0/MyRemote.apk) · [用户手册](docs/用户手册.md) · [更新记录](CHANGELOG.md)**
+**[下载 Windows 版](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote.exe) · [下载 Android 版](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote.apk) · [用户手册](docs/用户手册.md) · [更新记录](CHANGELOG.md)**
 
-[![Windows 端的个人密码连接界面，含局域网、互联网和自建中继三个选项](docs/personal.png)](docs/用户手册.md)
+[![Windows 端的个人密码连接界面，含局域网、互联网和自建中继三个选项](docs/personal-internet.png)](docs/用户手册.md)
 
-## 下载 v1.3.0
+## 下载 v1.4.0
 
 日常使用请下载电脑端和手机端。**电脑还需准备 FFmpeg**，两端都不用额外安装组网软件。已有旧版的用户请同时更新两端，并在局域网重新连接一次。
 
 | 文件 | 适用场景 |
 | --- | --- |
-| [MyRemote.exe](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.3.0/MyRemote.exe) | Windows 10 / 11 x64，被控端，已包含 .NET 运行时 |
-| [MyRemote.apk](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.3.0/MyRemote.apk) | Android 8.0 及以上，支持 arm64-v8a、armeabi-v7a、x86_64 |
-| [MyRemote-Guide.html](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.3.0/MyRemote-Guide.html) | 含截图的离线用户手册，下载后用浏览器打开 |
-| [MyRemote-Relay.zip](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.3.0/MyRemote-Relay.zip) | 仅自建 TLS 中继或异地唤醒桥时需要，含脚本和部署指南 |
-| [SHA256SUMS](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.3.0/SHA256SUMS) · [ThirdPartyNotices.txt](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.3.0/ThirdPartyNotices.txt) | 文件校验值与第三方依赖声明 |
+| [MyRemote.exe](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote.exe) | Windows 10 / 11 x64，被控端，已包含 .NET 运行时 |
+| [MyRemote.apk](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote.apk) | Android 8.0 及以上，支持 arm64-v8a、armeabi-v7a、x86_64 |
+| [MyRemote-Guide.html](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote-Guide.html) | 含截图的离线用户手册，下载后用浏览器打开 |
+| [MyRemote-Relay.zip](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/MyRemote-Relay.zip) | 仅自建 TLS 中继或异地唤醒桥时需要，含脚本和部署指南 |
+| [SHA256SUMS](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/SHA256SUMS) · [ThirdPartyNotices.txt](https://github.com/Luffy-zeng/mobile_remote/releases/download/v1.4.0/ThirdPartyNotices.txt) | 文件校验值与第三方依赖声明 |
 
 [获取最新发布版](https://github.com/Luffy-zeng/mobile_remote/releases/latest) · [查看历史版本](https://github.com/Luffy-zeng/mobile_remote/releases) · [核对下载与签名](docs/安全检查.md)
 
@@ -31,30 +31,30 @@
 
 ## 手机在外，电脑在家
 
-先按上面的步骤完成绑定。手机断开后，电脑关闭局域网密码通道，切到「互联网」并点击「开启互联网通道」。等到「互联网在线」，手机关闭 Wi-Fi，选择「互联网」，点「通过互联网连接」。**无需输入家庭 IP 或映射路由器端口。**
+**v1.4.0 的「互联网」只走家庭直连，不使用公共节点、中继或组网应用。** 旧版显示的「互联网在线」无法判断手机能否连通。请同时升级电脑和手机，在局域网用自定义密码再连一次以同步地址。
+
+1. 手机断开后，电脑点「关闭密码通道」，选「互联网」，核对家庭网卡，点「跨网帮助」查看自动检测结果。
+2. 两端都有公网 IPv6 时，在自家路由器 IPv6 防火墙只允许 UDP 44230 到帮助中显示的电脑 IPv6。手机使用自动地址。若改用路由器公网 IPv4，将 UDP 44230 转发到电脑同一端口，手机在「直连地址」填自家公网 IP 或域名。
+3. Windows 在家庭专用网络上仅对本应用放行相应 UDP 入站。电脑点「开启互联网直连」。显示「等待直连」后，手机关闭 Wi-Fi，选「互联网」，点「通过互联网连接」。看到实时画面并试过点击，才能确认外网可用。
+
+**如果家庭宽带只有运营商共享 IPv4，且没有可达的 IPv6，纯直连可能无法建立。** 请查看[直连方案和路由器排查](docs/互联网直连方案.md)。不要关闭防火墙或开启 DMZ。地址改变后需重新同步或更新指定地址。
 
 - **外出前**请用移动数据试一次。电脑须保持程序运行、通道开启且桌面解锁，仅在设备所在环境安全时使用。锁屏、睡眠或退出会停用通道。
 - **网络中断**后重新点连接即可。电脑记住一部已授权手机。独立密码通道允许手机结束应用后重开连接，不受临时配对倒计时限制。
 - **睡眠唤醒**取决于网卡和电源设置。异地唤醒还需要常开的唤醒桥，见[部署说明](docs/部署.md)。
 
-<details>
-<summary>查看电脑端的互联网绑定提示</summary>
-
-![首次绑定提示](docs/personal-internet.png)
-
-</details>
-
 ## 画质与限制
 
-可选 1080p 或 2K（2560 × 1440），目标 60 fps。互联网模式优先点对点直连，视频开始时仍需公共中继则切到 720p 省流档。断开重连会重新判断路径。
+可选 1080p 或 2K（2560 × 1440），目标 60 fps。互联网直连初始视频码率为 8 和 12 Mbit/s，发送阻塞时逐级降低，链路恢复后逐步回升。手机在网络包到达间隔内继续提交已解码画面。
 
-| v1.3.0 测试场景 | 平均显示帧率 | 单秒最低 |
-| --- | ---: | ---: |
-| 直连 1080p | 54.86 fps | 49 fps |
-| 直连 2K | 51.06 fps | 43 fps |
-| 强制公共中继 720p | 8.50 fps | 0 fps |
+在 Windows 与 Android 模拟器之间模拟每方向至少 20 ms 延迟、20 Mbit/s 带宽，两档各采样 37 秒。
 
-以上使用同一台电脑上的 Android 14 模拟器和动态测试图。真实移动网络表现尚待验证。公共中继有明显延迟和停顿，仅适合应急。详见[测试条件及原始采样](docs/验证.md)。
+| 视频档位 | 平均显示帧率 | 单秒最低 | 平均心跳回显 |
+| --- | ---: | ---: | ---: |
+| 1080p | 50.89 fps | 33 fps | 90.6 ms |
+| 2K | 47.70 fps | 31 fps | 96.0 ms |
+
+早期测试有低于 30 fps 的情况。见[测试条件及原始采样](docs/验证.md)。未验证真实移动网络。端到端体验取决于两端设备、家庭上行、丢包和网络拥塞。
 
 当前只共享主显示器，不传输声音或文件，不绕过 Windows 锁屏和系统授权。
 
@@ -63,7 +63,7 @@
 **仅控制本人拥有或明确获准使用的电脑。** 在电脑点停止按钮或按 `Ctrl + Alt + F10` 可停止共享。手机丢失时，立即在电脑关闭通道、解除授权并更改密码。请勿将 TCP 44228 或 44229 映射到公网。
 
 - 设备签名和 AES-256-GCM 保护应用数据。出厂设置所有副本相同，请在首次使用时修改。内置互联网模式禁止出厂值。
-- 选择互联网模式会联系 [Iroh 公共服务](https://www.iroh.computer/pricing)。服务可以看到 IP、连接标识、时间和流量等[元数据](https://docs.iroh.computer/deployment/security-privacy)。局域网直连不依赖该服务。
+- 公网地址在已授权的局域网会话中同步。只有显式填写域名时才使用系统 DNS 解析目标。运营商仍能观察连接双方地址、时间和流量。
 - Windows EXE 未做 Authenticode 签名。APK 已用项目证书签名。项目尚未经过独立安全审计。
 
 ## 更多资料

@@ -6,10 +6,12 @@ function Invoke-BuildTool([string]$Exe, [string[]]$Arguments) {
     if ($LASTEXITCODE -ne 0) { throw "$Exe failed ($LASTEXITCODE)" }
 }
 if ($WindowsOnly -and $AndroidOnly) {throw 'Choose one platform or omit both switches.'}
-New-Item -ItemType Directory -Path dist,.work,.tools -Force | Out-Null
+$v=([xml](Get-Content windows/MyRemote.csproj -Raw)).Project.PropertyGroup.Version
+$out=Join-Path $PSScriptRoot "dist/v$v"
+New-Item -ItemType Directory -Path $out,.work,.tools -Force | Out-Null
 & ./internet/build.ps1 -WindowsOnly:$WindowsOnly -AndroidOnly:$AndroidOnly
 if (!$AndroidOnly) {
-    Invoke-BuildTool dotnet @('publish','windows','-c','Release','-o',"$PSScriptRoot\dist",'-p:DebugType=None')
+    Invoke-BuildTool dotnet @('publish','windows','-c','Release','-o',$out,'-p:DebugType=None')
 }
 if (!$WindowsOnly) {
     if (!$Platform) {
@@ -52,10 +54,10 @@ if (!$WindowsOnly) {
         if (!(Test-Path $key)) {
             Invoke-BuildTool keytool @('-genkeypair','-alias','myremote','-keystore',$key,'-storepass:env','MR_SIGNING_PASSWORD','-keyalg','RSA','-keysize','3072','-validity','10000','-dname','CN=My Remote Local')
         }
-        Invoke-BuildTool java @('-jar',$signer,'sign','--ks',$key,'--ks-pass','env:MR_SIGNING_PASSWORD','--v4-signing-enabled','false','--out','dist\MyRemote.apk',"$dir\aligned.apk")
+        Invoke-BuildTool java @('-jar',$signer,'sign','--ks',$key,'--ks-pass','env:MR_SIGNING_PASSWORD','--v4-signing-enabled','false','--out',"$out\MyRemote.apk","$dir\aligned.apk")
     } finally {
         Remove-Item -LiteralPath Env:MR_SIGNING_PASSWORD -ErrorAction SilentlyContinue
     }
-    Invoke-BuildTool java @('-jar',$signer,'verify','--verbose','dist\MyRemote.apk')
+    Invoke-BuildTool java @('-jar',$signer,'verify','--verbose',"$out\MyRemote.apk")
 }
 & ./scripts/package.ps1

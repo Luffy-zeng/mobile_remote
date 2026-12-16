@@ -3,10 +3,10 @@ use jni_sys::{JNIEnv, jclass, jint, jobject, jbyteArray, JavaVM, JNI_OK};
 use std::ptr::null_mut;
 
 #[no_mangle]
-unsafe extern "system" fn Java_cn_myremote_InternetLink_open(env:*mut JNIEnv,_:jclass,ctx:jobject,data:jbyteArray)->jint {
+unsafe extern "system" fn Java_cn_myremote_InternetLink_open(env:*mut JNIEnv,_:jclass,ctx:jobject,data:jbyteArray,addresses:jbyteArray)->jint {
     static INIT: OnceLock<bool>=OnceLock::new();
     let j=&**env;
-    if data.is_null()||ctx.is_null()||(j.GetArrayLength.unwrap())(env,data)!=64 {return 0}
+    if addresses.is_null()||data.is_null()||ctx.is_null()||(j.GetArrayLength.unwrap())(env,data)!=64 {return 0}
     if !*INIT.get_or_init(|| {
         let mut vm:*mut JavaVM=null_mut();
         if (j.GetJavaVM.unwrap())(env,&mut vm)!=JNI_OK {return false}
@@ -18,7 +18,12 @@ unsafe extern "system" fn Java_cn_myremote_InternetLink_open(env:*mut JNIEnv,_:j
     let mut secret=Zeroizing::new([0u8;64]);
     (j.GetByteArrayRegion.unwrap())(env,data,0,64,secret.as_mut_ptr().cast());
     if (j.ExceptionCheck.unwrap())(env)!=0{return 0}
-    start(&secret,false)
+    let count=(j.GetArrayLength.unwrap())(env,addresses);
+    if !(16..=64).contains(&count){return 0}
+    let mut raw=vec![0u8;count as usize];
+    (j.GetByteArrayRegion.unwrap())(env,addresses,0,count,raw.as_mut_ptr().cast());
+    if (j.ExceptionCheck.unwrap())(env)!=0{return 0}
+    start(&secret,false,&raw)
 }
 #[no_mangle]
 extern "system" fn Java_cn_myremote_InternetLink_status(_: *mut JNIEnv,_:jclass,id:jint)->jint{mr_status(id)}

@@ -9,8 +9,7 @@
     <StartupObject>MyRemote.Tests</StartupObject>
   </PropertyGroup>
   <ItemGroup>
-    <EmbeddedResource Include="../.work/cargo/release/mrnet.dll" LogicalName="MyRemote.mrnet.dll" Condition="'$(RelayOnly)' != 'true'"/>
-    <EmbeddedResource Include="../.work/mrnet-relay-test.dll" LogicalName="MyRemote.mrnet.dll" Condition="'$(RelayOnly)' == 'true'"/>
+    <EmbeddedResource Include="../.work/cargo/release/mrnet.dll" LogicalName="MyRemote.mrnet.dll"/>
     <Compile Include="../windows/*.cs" Link="%(Filename)%(Extension)"/>
     <Page Include="../windows/MainWindow.xaml" Link="MainWindow.xaml"/>
   </ItemGroup>
