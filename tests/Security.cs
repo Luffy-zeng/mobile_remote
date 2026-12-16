@@ -1,0 +1,115 @@
+using System.Buffers.Binary;
+using System.IO;
+using System.Net;
+using System.Net.Sockets;
+using System.Security.Authentication;
+
+namespace MyRemote;
+
+internal static class Security
+{
+    public static async Task<int> RejectUnknownCertificate(int port)
+    {
+        var local = new Adapter("test",IPAddress.Loopback,"","");
+        var opts = new Options(local,Channel.Code(),Channel.Code(),$"localhost:{port}","0123ABCDEF","","");
+        using var timeout = new CancellationTokenSource(10000);
+        try { await Session.Start(opts,_=>{},timeout.Token); throw new Exception("Untrusted certificate accepted"); }
+        catch(AuthenticationException ex) { Console.WriteLine("PASS: Windows refused untrusted TLS certificate. "+ex.Message);return 0; }
+    }
+    static bool Listening() => System.Net.NetworkInformation.IPGlobalProperties.GetIPGlobalProperties()
+        .GetActiveTcpListeners().Any(e => e.Address.Equals(IPAddress.Loopback) && e.Port == Session.Port);
+    public static async Task<int> Run()
+    {
+        string profile = Path.GetFullPath($".work/lock-test-{Guid.NewGuid():N}");
+        try
+        {
+            using (PersonalHost.LockProfile(profile))
+            {
+                try
+                {
+                    using var duplicate = PersonalHost.LockProfile(profile);
+                    throw new Exception("Two instances opened the same profile");
+                }
+                catch (IOException) { }
+            }
+            using var reopened = PersonalHost.LockProfile(profile);
+            Console.WriteLine("PASS: second profile owner denied, clean restart allowed");
+        }
+        finally { File.Delete(profile + ".lock"); }
+        var local = new Adapter("test", IPAddress.Loopback,"001122334455","192.0.2.255");
+        var opts = new Options(local,Channel.Code(),Channel.Code(),"","","","");
+        // These must fail before any public networking code is loaded.
+        var password = new PersonalPassword(profile+".pw");
+        async Task RejectInternet(PersonalHost host, string expected)
+        {
+            using var timeout=new CancellationTokenSource(2500);
+            try
+            {
+                await PersonalSession.Run(opts with {Internet=true},host,password,
+                    _=>throw new Exception("Unexpected network access"),(_,_)=>throw new Exception("Unexpected approval"),timeout.Token);
+                throw new Exception("Unexpected internet session");
+            }
+            catch(InvalidOperationException e) when(e.Message.Contains(expected)){}
+        }
+        try
+        {
+            byte[] peer=System.Security.Cryptography.RandomNumberGenerator.GetBytes(32);
+            byte[] route=System.Security.Cryptography.RandomNumberGenerator.GetBytes(64);
+            using(var host=new PersonalHost(profile)){
+                await RejectInternet(host,"局域网");
+                host.Remember(peer);
+            }
+            using(var legacy=new PersonalHost(profile)){
+                if(!legacy.Matches(peer)||legacy.HasInternet)throw new Exception("Invalid migration");
+                legacy.Remember(peer,route);
+                await RejectInternet(legacy,"出厂密码");
+                if(File.ReadAllBytes(profile).AsSpan().IndexOf(route)>=0)throw new Exception("Plaintext route");
+            }
+            password.Save("test-only-password");
+            using(var saved=new PersonalHost(profile)){
+                if(!saved.CopyInternetKey().SequenceEqual(route))throw new Exception("Wrong route");
+                saved.Revoke();
+            }
+            using var revoked=new PersonalHost(profile);
+            if(revoked.HasPhone||revoked.HasInternet)throw new Exception("Revoked binding retained");
+            await RejectInternet(revoked,"局域网");
+            Console.WriteLine("PASS: internet requires binding and changed password, migration preserves trust, revoke removes route");
+        }
+        finally { File.Delete(profile); File.Delete(profile+".pw"); }
+        if (opts.ToString().Contains(opts.Pc) || opts.ToString().Contains(opts.Phone))
+            throw new Exception("Credential in diagnostics");
+        if (Listening()) throw new Exception("Local test port already in use");
+        foreach (int size in new[]{ -1, 0, 187, int.MaxValue, 1 })
+        {
+            using var limit = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            var states = new List<string>();
+            var server = Session.Start(opts, states.Add, limit.Token);
+            using var client = new TcpClient();
+            await client.ConnectAsync(IPAddress.Loopback, Session.Port, limit.Token);
+            using var stream = client.GetStream();
+            byte[] hello = new byte[190];
+            await stream.ReadExactlyAsync(hello,limit.Token);
+            if (!hello.AsSpan(4,4).SequenceEqual("MR01"u8)) throw new Exception("Unexpected greeting");
+            byte[] header = new byte[size == 1 ? 5 : 4];
+            BinaryPrimitives.WriteInt32BigEndian(header,size);
+            await stream.WriteAsync(header,limit.Token);
+            try { await server; throw new Exception("Invalid header accepted"); }
+            catch (InvalidDataException) { }
+            if (Listening() || states.Any(s => s.Contains("共享"))) throw new Exception("Unpaired sharing");
+            if (await stream.ReadAsync(new byte[1],limit.Token) != 0) throw new Exception("Unpaired data");
+        }
+        using var cancel = new CancellationTokenSource();
+        var pending = Session.Start(opts, _=>{}, cancel.Token);
+        cancel.Cancel();
+        try { await pending; throw new Exception("Unexpected success"); } catch (OperationCanceledException) { }
+        if (Listening()) throw new Exception("Listener not closed");
+        foreach (var msg in new byte[][] { [99], [10,0], [11,1], [13], [13,0xff], [14,9] })
+        {
+            try { Desktop.Apply(msg); throw new Exception("Invalid input accepted"); }
+            catch (InvalidDataException) { }
+            catch (System.Text.DecoderFallbackException) { }
+        }
+        Console.WriteLine("PASS: no secret diagnostic fields, malformed lengths and unknown inputs rejected, cancellation closed listener");
+        return 0;
+    }
+}

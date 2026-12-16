@@ -1,0 +1,59 @@
+package cn.myremote;
+
+import android.content.Context;
+import android.os.SystemClock;
+import java.io.*;
+import java.net.SocketTimeoutException;
+import java.util.concurrent.atomic.AtomicInteger;
+
+// JNI exposes just a single QUIC stream. The app's signed MR03 handshake and
+// record encryption are still mandatory before any frame or control message.
+final class InternetLink extends InputStream implements Channel.Link {
+    static {System.loadLibrary("mrnet");}
+    private static native int open(Context application,byte[] secret);
+    private static native int status(int id);
+    private static native int transfer(int id,byte[] bytes,int from,int len,int timeout);
+    private static native void stop(int id);
+
+    private final AtomicInteger id;
+    private volatile int timeout=12000;
+    InternetLink(Context ctx,byte[] secret) throws IOException {
+        int handle=open(ctx.getApplicationContext(),secret);
+        if(handle==0)throw new IOException("无法启动互联网模块");
+        id=new AtomicInteger(handle);
+    }
+    public void connect() throws Exception {
+        long deadline=SystemClock.elapsedRealtime()+28000;
+        while(SystemClock.elapsedRealtime()<deadline){
+            int state=status(id.get());
+            if(state==2)return;
+            if(state<0)throw new IOException("互联网不可达");
+            Thread.sleep(100);
+        }
+        throw new SocketTimeoutException();
+    }
+    public InputStream input(){return this;}
+    public OutputStream output(){return new OutputStream(){
+        @Override public void write(int value) throws IOException {write(new byte[]{(byte)value},0,1);}
+        @Override public void write(byte[] bytes,int from,int len) throws IOException {
+            if(len==0)return;
+            if(transfer(id.get(),bytes,from,len,0)!=len)throw new IOException("互联网中断");
+        }
+    };}
+    public void timeout(int ms){timeout=ms;}
+    @Override public int read() throws IOException {
+        byte[] one=new byte[1];
+        return read(one,0,1)<0?-1:one[0]&255;
+    }
+    @Override public int read(byte[] bytes,int from,int len) throws IOException {
+        if(len==0)return 0;
+        int n=transfer(id.get(),bytes,from,len,timeout);
+        if(n==-2)throw new SocketTimeoutException();
+        if(n<0)throw new IOException("互联网中断");
+        return n==0?-1:n;
+    }
+    @Override public void close(){
+        int old=id.getAndSet(0);
+        if(old!=0)stop(old);
+    }
+}

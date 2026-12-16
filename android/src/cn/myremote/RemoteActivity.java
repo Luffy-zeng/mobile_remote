@@ -1,0 +1,347 @@
+package cn.myremote;
+
+import android.content.Intent;
+import android.graphics.*;
+import android.os.*;
+import android.text.*;
+import android.view.*;
+import android.view.inputmethod.*;
+import android.widget.*;
+import java.io.*;
+import java.net.*;
+import java.nio.*;
+import java.nio.charset.StandardCharsets;
+import java.security.GeneralSecurityException;
+import java.util.concurrent.*;
+
+public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, Touch.Target {
+    private final Channel channel=new Channel();
+    private final BlockingQueue<byte[]> events=new ArrayBlockingQueue<>(128);
+    private final Handler ui=new Handler(Looper.getMainLooper());
+    private boolean started;
+    private volatile boolean closed, ready;
+    private volatile long ping;
+    private long lastStamp, window;
+    private int frames;
+    private volatile int height;
+    private Thread writer;
+    private TextView stats, hint;
+    private Touch gestures;
+    private MainActivity.Invitation invitation;
+    private boolean resuming;
+    private volatile boolean recoverable, graceful;
+    private LinearLayout toolbar, compose;
+    private EditText editor;
+    private SurfaceView screen;
+    private static final int BG=0xff101c31;
+
+    @Override public void onCreate(Bundle saved){
+        super.onCreate(saved);
+        if(saved!=null || (invitation=MainActivity.consumeInvitation())==null){finish();return;}
+        getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
+        resuming=invitation.ticket!=null;
+        height=invitation.qhd?1440:1080;
+        LinearLayout root=stack(false); root.setBackgroundColor(Color.BLACK);
+        LinearLayout top=add(root,stack(true),43,0); top.setBackgroundColor(BG);
+        top.setPadding(dp(13),0,dp(6),0);
+        stats=label("正在连接…",13,WHITE,false);
+        cell(top,stats,-1,1);
+        top.addView(button("断开",0xffff9a9c,BG,v->end("已停止共享")),dp(59),dp(40));
+        FrameLayout stage=new FrameLayout(this);
+        root.addView(stage,new LinearLayout.LayoutParams(-1,0,1));
+        screen=new SurfaceView(this);
+        screen.setSecure(true);
+        screen.getHolder().setFixedSize(height*16/9,height);
+        stage.addView(screen,new FrameLayout.LayoutParams(-1,-1));
+        hint=label(invitation.personal?"正在验证个人密码和电脑身份…":
+            resuming?"正在验证个人密码和上次连接…":"正在验证双方的配对码…",15,WHITE,false);
+        hint.setGravity(Gravity.CENTER);
+        stage.addView(hint,new FrameLayout.LayoutParams(-1,-1));
+        gestures=new Touch(stage,screen,height,this);
+        screen.getHolder().addCallback(this);
+        compose=add(root,stack(true),54,0);compose.setBackgroundColor(BG);
+        compose.setPadding(dp(6),0,dp(4),0);
+        editor=field("输入文字后发送到电脑",1024,false);
+        editor.setInputType(InputType.TYPE_CLASS_TEXT);
+        editor.setImeOptions(EditorInfo.IME_ACTION_SEND | EditorInfo.IME_FLAG_NO_EXTRACT_UI | EditorInfo.IME_FLAG_NO_PERSONALIZED_LEARNING);
+        editor.setOnEditorActionListener((v,id,event)->{sendText();return true;});
+        cell(compose,editor,42,1);
+        compose.addView(button("发送",WHITE,BLUE,v->sendText()),dp(60),dp(42));
+        compose.setVisibility(View.GONE);
+        toolbar=add(root,stack(true),52,0);toolbar.setBackgroundColor(BG);
+        cell(toolbar,button("键盘",WHITE,BG,v->keyboard()),-1,1);
+        cell(toolbar,button("退格",WHITE,BG,v->click(14)),-1,1);
+        cell(toolbar,button("回车",WHITE,BG,v->click(15)),-1,1);
+        cell(toolbar,button("复位",WHITE,BG,v->gestures.reset()),-1,1);
+        cell(toolbar,button("手势",WHITE,BG,v->toast("单指滑动移动鼠标，点按左键。长按或双指轻点右键。双指缩放、平移，左右边缘内滑切换工具栏。")),-1,1);
+        content(root,true);
+    }
+    private void keyboard(){
+        InputMethodManager ime=getSystemService(InputMethodManager.class);
+        if(compose.getVisibility()==View.VISIBLE){
+            ime.hideSoftInputFromWindow(editor.getWindowToken(),0); compose.setVisibility(View.GONE);
+        } else {
+            compose.setVisibility(View.VISIBLE); editor.requestFocus();
+            editor.post(()->ime.showSoftInput(editor,InputMethodManager.SHOW_IMPLICIT));
+        }
+    }
+    private void sendText(){
+        if(!ready || editor.length()==0)return;
+        byte[] data=editor.getText().toString().getBytes(StandardCharsets.UTF_8);
+        offer(ByteBuffer.allocate(data.length+1).put((byte)13).put(data).array());
+        editor.setText("");
+    }
+    @Override public void edge(){
+        if(compose.getVisibility()==View.VISIBLE)keyboard();
+        toolbar.setVisibility(toolbar.getVisibility()==View.VISIBLE?View.GONE:View.VISIBLE);
+    }
+    @Override public void click(int kind){ offer(new byte[]{(byte)kind}); }
+    @Override public void move(int x,int y){
+        offer(ByteBuffer.allocate(5).put((byte)10).putShort((short)x).putShort((short)y).array());
+    }
+    private void offer(byte[] msg){
+        if(ready&&!events.offer(msg)) finishSession("网络阻塞，已停止控制",true);
+    }
+    private void sendEvents(){
+        try {
+            long next=0;
+            while(!closed) {
+                long now=SystemClock.elapsedRealtime();
+                if(now>=next){
+                    channel.send(ByteBuffer.allocate(9).put((byte)16).putLong(now).array());
+                    next=now+500;
+                }
+                byte[] msg=events.poll(Math.max(1,next-SystemClock.elapsedRealtime()),TimeUnit.MILLISECONDS);
+                if(!closed && msg!=null)channel.send(msg);
+            }
+            if(graceful)channel.send(new byte[]{17});
+        } catch(Exception e){ ui.post(()->finishSession("网络连接中断",true)); }
+    }
+    // Reading the network must continue even when the video surface stalls.
+    private final BlockingQueue<byte[]> video=new ArrayBlockingQueue<>(30);
+    private boolean waitingForIdr;
+    private Thread renderer;
+    private static boolean isIdr(byte[] frame){
+        for(int i=9;i+3<frame.length;i++){
+            if(frame[i]==0&&frame[i+1]==0&&frame[i+2]==1){
+                int kind=frame[i+3]&31;
+                if(kind==5)return true;
+                if(kind==1)return false;
+            }
+        }
+        return false;
+    }
+    private void enqueueFrame(byte[] frame){
+        if(waitingForIdr||video.size()>=5){
+            if(isIdr(frame)){
+                video.clear();
+                waitingForIdr=false;
+            } else if(waitingForIdr)return;
+        }
+        if(!video.offer(frame))waitingForIdr=true;
+    }
+    private void play(Surface surface){
+        try {
+            android.os.Process.setThreadPriority(android.os.Process.THREAD_PRIORITY_DISPLAY);
+            byte[] frame=video.take();
+            try(Decoder decoder=new Decoder(frame,height,surface,ui,this::frameRendered)){
+                while(!closed){
+                    long time=ByteBuffer.wrap(frame,1,8).getLong();
+                    if(time!=0&&time!=lastStamp){ping=SystemClock.elapsedRealtime()-time; lastStamp=time;}
+                    decoder.feed(frame);
+                    frame=video.take();
+                }
+            }
+        } catch(InterruptedException ignored){Thread.currentThread().interrupt();}
+          catch(Exception ex){ui.post(()->end("解码失败，请检查画质和设备的 H.264 支持"));}
+    }
+    private void viewSession(){
+        String reason="连接已结束，请重新配对";
+        boolean retry=resuming, verifying=false, connected=false, enroll=false;
+        try {
+            String host=invitation.address,room=invitation.room;
+            android.content.SharedPreferences prefs=getSharedPreferences("remote",0);
+            if(invitation.personal){
+                byte[] key;
+                try {
+                    boolean factory=PersonalPassword.isFactory(prefs);
+                    if(factory && invitation.internet){reason="请在两端设置相同的自定义密码";return;}
+                    enroll=!factory && room.isEmpty() && !invitation.internet;
+                    key=PersonalPassword.load(prefs);
+                }
+                catch(Exception ex){reason="无法读取个人密码，请重新设置";return;}
+                try {
+                    String pin=prefs.getString("pcPin","");
+                    if(invitation.internet){
+                        ui.post(()->hint.setText("正在通过互联网连接已绑定的电脑…"));
+                        byte[] route;
+                        try{route=PersonalIdentity.loadRoute(prefs,pin);}
+                        catch(Exception ex){reason="绑定资料失效，请回到局域网重新连接";return;}
+                        try{channel.connect(new InternetLink(this,route));}
+                        finally{java.util.Arrays.fill(route,(byte)0);}
+                    } else channel.connect(host,room,44229);
+                    connected=true;
+                    channel.personal(key,PersonalIdentity.load(),pin,room);
+                } finally {java.util.Arrays.fill(key,(byte)0);}
+                channel.allowConfirmation(true);
+                if(!invitation.internet)
+                    ui.post(()->hint.setText("若电脑提示授权，请核对校验值\n\n"+channel.checkCode+"\n\n只在两端一致时允许"));
+            } else if(resuming){
+                if(SystemClock.elapsedRealtime()>=invitation.expires){retry=false;reason="重连已过期，请重新配对";return;}
+                byte[] key;
+                try {key=PersonalPassword.load(getSharedPreferences("remote",0));}
+                catch(Exception ex){reason="无法读取个人密码，请重新设置";return;}
+                try {
+                    byte[] prior=invitation.ticket;
+                    channel.connect(host,room.isEmpty()?"":Channel.resumeRoom(prior));
+                    verifying=true;
+                    channel.resume(prior,key);
+                    verifying=false;
+                    retry=false;
+                } finally {java.util.Arrays.fill(key,(byte)0);}
+            } else {
+                channel.connect(host,room);
+                try {channel.pair(invitation.pc,invitation.phone);}
+                finally {invitation.pc=invitation.phone=null;}
+            }
+            channel.send(new byte[]{3,(byte)(height==1440?1:0),(byte)(enroll?4:invitation.personal?3:1)});
+            byte[] route=null, config;
+            try{
+                if(enroll){
+                    route=channel.receive();
+                    if(route.length!=65 || route[0]!=7)throw new GeneralSecurityException();
+                }
+                config=channel.receive();
+                if(config[0]!=4) throw new IOException();
+                if(invitation.personal){
+                    if(config.length<3||config[1]!=3)throw new GeneralSecurityException();
+                    if(invitation.internet && config.length==3 && config[2]==1)height=720;
+                    channel.allowConfirmation(false);
+                    PersonalIdentity.remember(prefs,channel.peerIdentity,host,!room.isEmpty(),invitation.qhd,invitation.internet,route);
+                }
+            }finally{if(route!=null)java.util.Arrays.fill(route,(byte)0);}
+            if(config.length>=2&&config[1]==(invitation.personal?3:1)){
+                config[1]=4;
+                byte[] record=java.util.Arrays.copyOfRange(config,1,config.length);
+                java.util.Arrays.fill(config,(byte)0);
+                config=record;
+                channel.send(new byte[]{6});
+                recoverable=!invitation.personal;
+            }
+            try {
+                if(!invitation.internet){
+                    prefs.edit().remove("wake").apply();
+                    Wake.remember(this,room.isEmpty()?"":host,config);
+                }
+            }
+            catch(Exception skip) { ui.post(()->toast("当前网卡或系统不支持保存唤醒资料")); }
+            finally {java.util.Arrays.fill(config,(byte)0);}
+            if(closed)return;
+            ui.post(()->hint.setText("已配对，正在接收桌面…"));
+            writer=new Thread(this::sendEvents,"input"); writer.start();
+            while(!closed){
+                byte[] frame=channel.receive();
+                if(frame.length==1&&frame[0]==17){reason="电脑已停止共享";recoverable=false;return;}
+                if(frame[0]!=5||frame.length<14){recoverable=false;throw new IOException();}
+                enqueueFrame(frame);
+            }
+        } catch(Channel.IdentityMismatch ex){reason="电脑身份或 ID 不匹配，已拒绝连接。请先核实电脑。";}
+          catch(ConnectException|UnknownHostException ex) { reason=invitation.personal?"请检查地址和网络，并在电脑开启密码通道":"连接失败，请核对地址并先在电脑允许连接"; }
+          catch(SocketTimeoutException ex){ reason="连接超时，请检查网络后重新配对"; }
+          catch(GeneralSecurityException ex){ recoverable=false;reason=invitation.personal?"身份验证失败，请检查个人密码和手机授权":"身份校验失败，请重新交换配对码"; }
+          catch(EOFException ex){ reason=ready?"电脑已停止共享":"对端未通过配对或编码器未就绪，请检查电脑端"; }
+          catch(javax.net.ssl.SSLException ex){reason="中继安全连接失败，请检查证书和域名";}
+          catch(IOException ex){reason="连接已关闭，请核对地址和电脑端状态";}
+          catch(LinkageError ex){reason="当前设备无法加载互联网模块，请更新安装包";}
+          catch(Exception ex){ reason="连接或视频格式异常，请检查设备兼容性"; }
+        finally {
+            if(invitation.personal && !reason.equals("电脑已停止共享") &&
+                (reason.startsWith("对端")||reason.startsWith("连接已关闭")||reason.startsWith("连接超时")))
+                reason=ready?"连接已中断，可再次点击个人密码连接":"请核对个人密码、电脑授权和通道状态";
+            if(invitation.internet&&!connected&&reason.startsWith("请核对个人密码"))
+                reason="互联网未连通，请确认电脑显示「互联网在线」，并检查两端网络";
+            if(enroll && !ready && reason.startsWith("请核对个人密码"))
+                reason="绑定未完成，请核对密码和授权，并将电脑端更新至 1.3.0 或以上";
+            boolean allow=retry||recoverable, failed=verifying;
+            String message=failed?"验证未通过，请核对两端的个人密码和电脑状态":
+                retry?"重连未完成，请检查网络、个人密码和电脑状态":reason;
+            ui.post(()->{
+                if(closed)return;
+                if(failed)invitation.failures++;
+                finishSession(message,allow);
+            });
+        }
+    }
+
+    @Override public void surfaceCreated(SurfaceHolder holder){
+        if(started||closed)return;
+        started=true;
+        Surface surface=holder.getSurface();
+        renderer=new Thread(()->play(surface),"decoder");
+        renderer.start();
+        new Thread(this::viewSession,"video").start();
+    }
+    @Override public void surfaceChanged(SurfaceHolder holder,int format,int w,int h){}
+    @Override public void surfaceDestroyed(SurfaceHolder holder){end("显示已关闭");}
+    private void frameRendered(){
+        if(closed)return;
+        if(!ready){
+            ready=true; hint.setVisibility(View.GONE); window=SystemClock.elapsedRealtime();
+            stats.setText("已连接  ·  "+height+"p");
+            ui.postDelayed(metrics,1000);
+        }
+        frames++;
+    }
+    private final Runnable metrics=new Runnable(){
+        public void run(){
+            if(closed)return;
+            long now=SystemClock.elapsedRealtime();
+            int fps=Math.round(1000f*frames/(now-window));
+            stats.setText((height==720?"省流  ":"")+height+"p  ·  "+fps+" fps  ·  "+ping+" ms");
+            if(android.util.Log.isLoggable("MyRemotePerf",android.util.Log.DEBUG))
+                android.util.Log.d("MyRemotePerf",height+","+frames+","+(now-window)+","+ping);
+            stats.setTextColor(fps>30?0xff8de7cd:0xffffd495);
+            window=now;frames=0;ui.postDelayed(this,1000);
+        }
+    };
+    private void end(String reason){finishSession(reason,false);}
+    private void finishSession(String reason,boolean allowRetry){
+        if(closed)return;
+        graceful=!allowRetry&&writer!=null;
+        closed=true;ready=false;
+        if(invitation!=null){
+            if(allowRetry&&recoverable){
+                invitation.clear();
+                invitation.ticket=channel.copyTicket();
+                invitation.expires=SystemClock.elapsedRealtime()+120000;
+                invitation.failures=0;
+                reason="连接中断，电脑仍在等待时可用个人密码重连";
+            }
+            if(allowRetry&&invitation.ticket!=null&&invitation.failures<3&&SystemClock.elapsedRealtime()<invitation.expires)
+                MainActivity.remember(invitation);
+            else {
+                if(invitation.failures>=3)reason="验证失败 3 次，请重新配对";
+                invitation.clear();
+            }
+        }
+        ui.removeCallbacksAndMessages(null);
+        if(renderer!=null)renderer.interrupt();
+        events.clear();
+        video.clear();
+        if(editor!=null)editor.setText("");
+        if(graceful){
+            events.offer(new byte[]{17});
+            ui.postDelayed(channel::close,600);
+        } else {
+            if(writer!=null)writer.interrupt();
+            channel.close();
+        }
+        setResult(RESULT_OK,new Intent().putExtra("reason",reason));
+        finish();
+    }
+    @Override protected void onStop(){super.onStop();end("已离开远程桌面，连接已关闭");}
+    @Override public void onBackPressed(){
+        if(compose.getVisibility()==View.VISIBLE)keyboard();
+        else end("已主动断开");
+    }
+}
