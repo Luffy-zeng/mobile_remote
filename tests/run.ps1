@@ -4,7 +4,7 @@ New-Item -ItemType Directory -Force -Path .work\probe | Out-Null
 dotnet build tests -c Release
 if ($LASTEXITCODE) { throw 'Test build failed' }
 $androidJar = if (Test-Path .tools\android-35\android.jar) {".tools\android-35\android.jar"} else {"$env:ANDROID_HOME\platforms\android-35\android.jar"}
-javac -encoding UTF-8 -cp $androidJar -d .work\probe android\src\cn\myremote\Channel.java android\src\cn\myremote\PersonalPassword.java android\src\cn\myremote\Wake.java tests\Probe.java tests\RecoveryProbe.java tests\PersonalProbe.java tests\AddressCodeProbe.java android\src\cn\myremote\ReturnPath.java android\src\cn\myremote\PersonalIdentity.java android\src\cn\myremote\DirectPath.java
+javac -encoding UTF-8 -cp $androidJar -d .work\probe android\src\cn\myremote\Channel.java android\src\cn\myremote\PersonalPassword.java android\src\cn\myremote\Wake.java tests\Probe.java tests\RecoveryProbe.java tests\PersonalProbe.java tests\AddressCodeProbe.java tests\DiscoveryProbe.java android\src\cn\myremote\Discovery.java android\src\cn\myremote\ReturnPath.java android\src\cn\myremote\PersonalIdentity.java android\src\cn\myremote\DirectPath.java
 if ($LASTEXITCODE) { throw 'Probe build failed' }
 & ./tests/bin/Release/net10.0-windows/Tests.exe security
 if ($LASTEXITCODE) {throw 'Security checks failed'}

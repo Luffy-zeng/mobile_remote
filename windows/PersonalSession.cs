@@ -24,12 +24,22 @@ internal static class PersonalSession
             throw new InvalidOperationException("请先用新版手机在局域网完成一次个人密码连接。");
         bool factory=password.IsFactory();
         if (opt.Internet && factory) throw new InvalidOperationException("使用互联网前请先在两端修改出厂密码。");
+        if(opt.Auto && factory)throw new InvalidOperationException("请先修改两端的出厂密码。");
         byte[] key = password.Load();
         try
         {
             while (true)
             {
                 cancel.ThrowIfCancellationRequested();
+                if(settings.Auto){
+                    var local=Adapter.List().FirstOrDefault();
+                    if(local==null){
+                        report("网络暂不可用 · 正在等待恢复");
+                        await Task.Delay(3000,cancel);
+                        continue;
+                    }
+                    opt=opt with {Local=local,Internet=settings.Internet};
+                }
                 bool joined = false, authorized = false, ready = false;
                 using var limit = CancellationTokenSource.CreateLinkedTokenSource(cancel);
                 if (relay) limit.CancelAfter(TimeSpan.FromSeconds(15));
@@ -45,9 +55,10 @@ internal static class PersonalSession
                         report("密码通道 · " + (opt.Internet ? (opt.Assist?.Seconds>0?"双向直连已就绪 · UDP 44230":"直连已就绪 · UDP 44230") : relay ? "中继在线" : "直连在线") +
                             (host.HasPhone ? "，等待已授权手机连接。" : "，首次连接请在此核对手机。"));
                     }
-                    using var pipe = opt.Internet
+                    using var pipe = opt.Auto ? await AutoConnect.Open(opt,host,Ready,report,ct) : opt.Internet
                         ? await InternetStream.Accept(host, opt.Direct ?? DirectRoute.Detect(opt.Local), Ready, ct, opt.Assist)
                         : await Session.Open(opt, Port, Ready, ct, trust);
+                    if(opt.Auto) opt=opt with {Internet=pipe.Stream is InternetStream};
                     joined = true;
                     limit.CancelAfter(TimeSpan.FromSeconds(12));
                     report("密码通道 · 正在核验个人密码和手机身份…");

@@ -32,10 +32,8 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     private TextView stats, hint;
     private Touch gestures;
     private MainActivity.Invitation invitation;
-    private CellularRoute mobile;
-    private volatile boolean networkHelp;
-    private boolean resuming;
-    private volatile boolean recoverable, graceful;
+    private volatile Discovery discovery;
+    private volatile boolean graceful;
     private LinearLayout toolbar, compose;
     private FoldPanel upper,lower;
     private TextView fitButton;
@@ -46,14 +44,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
     @Override public void onCreate(Bundle saved){
         super.onCreate(saved);
         if(saved!=null || (invitation=MainActivity.consumeInvitation())==null){finish();return;}
-        if(invitation.internet && invitation.cellular){
-            mobile=new CellularRoute(getApplicationContext(),()->{
-                networkHelp=true;
-                end("所选移动网络已断开，请重新连接");
-            });
-        }
         getWindow().addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON);
-        resuming=invitation.ticket!=null;
         height=invitation.qhd?1440:1080;
         FrameLayout root=new FrameLayout(this);root.setBackgroundColor(Color.BLACK);
         LinearLayout header=stack(false),footer=stack(false);
@@ -69,8 +60,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
         screen.setSecure(true);
         screen.getHolder().setFixedSize(height*16/9,height);
         stage.addView(screen,new FrameLayout.LayoutParams(-1,-1));
-        hint=label(invitation.personal?"正在验证个人密码和电脑身份…":
-            resuming?"正在验证个人密码和上次连接…":"正在验证双方的配对码…",15,WHITE,false);
+        hint=label("正在查找电脑…",15,WHITE,false);
         hint.setGravity(Gravity.CENTER);
         stage.addView(hint,new FrameLayout.LayoutParams(-1,-1));
         gestures=new Touch(stage,screen,height,this);
@@ -280,159 +270,113 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
         });
     }
     private void viewSession(){
-        String reason="连接已结束，请重新配对";
-        boolean retry=resuming, verifying=false, connected=false, enroll=false;
+        String reason="连接已结束";
+        byte[] key=null,route=null,fresh=null,enrollment=null;
+        boolean verifying=false;
         try {
-            String host=invitation.address,room=invitation.room;
             android.content.SharedPreferences prefs=getSharedPreferences("remote",0);
-            if(invitation.personal){
-                byte[] key;
-                try {
-                    boolean factory=PersonalPassword.isFactory(prefs);
-                    if(factory && invitation.internet){reason="请在两端设置相同的自定义密码";return;}
-                    enroll=!factory && room.isEmpty() && !invitation.internet;
-                    key=PersonalPassword.load(prefs);
-                }
-                catch(Exception ex){reason="无法读取个人密码，请重新设置";return;}
-                try {
-                    String pin=prefs.getString("pcPin","");
-                    if(invitation.internet){
-                        ui.post(()->hint.setText("正在直连家庭电脑 · UDP 44230…"));
-                        byte[] route;
-                        try{route=PersonalIdentity.loadRoute(prefs,pin);}
-                        catch(Exception ex){reason="绑定资料失效，请回到局域网重新连接";return;}
-                        byte[] secret=java.util.Arrays.copyOf(route,64);
-                        try{
-                            String manual;
-                            try{manual=PersonalIdentity.overrideHost(prefs);}
-                            catch(Exception ex){throw new DirectPath.Failure("无法读取直连地址，请在「直连地址」重新保存");}
-                            android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
-                            if(mobile!=null)ui.post(()->hint.setText("正在请求本次使用移动数据…"));
-                            android.net.Network net=mobile==null?cm.getActiveNetwork():mobile.acquire();
-                            boolean vpn=DirectPath.vpn(cm,net);
-                            if(closed)return;
-                            byte[] targets=DirectPath.resolve(route,manual,DirectPath.hasIPv6(cm,net),mobile==null?null:net);
-                            byte[] local=null;
-                            if(mobile==null&&!vpn&&manual.isEmpty()&&ReturnPath.enabled(prefs)){
-                                try{
-                                    byte[] pc=ReturnPath.computer(route);
-                                    byte[] src=ReturnPath.phone(cm,net,pc);
-                                    local=src;
-                                }catch(DirectPath.Failure unavailable){ /* Keep the regular candidates. */ }
-                            }
-                            boolean v6Only=!DirectPath.hasV4(targets);
-                            // Allow addresses and routes to settle after Wi-Fi is turned off.
-                            // A missing Android address or route is never a hard rejection.
-                            for(int i=0;i<6&&!closed&&!DirectPath.sourceAvailable(targets);i++)
-                                Thread.sleep(250);
-                            if(closed)return;
-                            ui.post(()->hint.setText((mobile!=null?"移动数据":vpn?"系统 VPN":"系统网络")+" · 正在直连家庭电脑…"));
-                            try{channel.connect(new InternetLink(this,secret,targets,local));}
-                            catch(DirectPath.Failure failure){
-                                if(!failure.networkHelp)throw failure;
-                                if(local!=null)throw new DirectPath.Failure("双向直连超时。更换热点或地址变化后，请生成新的双向码并在电脑更新。",true);
-                                throw DirectPath.failed(mobile!=null,vpn,v6Only,DirectPath.sourceAvailable(targets));
-                            }
-                            ui.post(()->hint.setText("直连已建立，正在核验密码和设备签名…"));
-                        } finally {java.util.Arrays.fill(route,(byte)0);java.util.Arrays.fill(secret,(byte)0);}
-                    } else channel.connect(host,room,44229);
-                    connected=true;
-                    channel.personal(key,PersonalIdentity.load(),pin,room);
-                } finally {java.util.Arrays.fill(key,(byte)0);}
-                channel.allowConfirmation(true);
-                if(!invitation.internet)
-                    ui.post(()->hint.setText("若电脑提示授权，请核对校验值\n\n"+channel.checkCode+"\n\n只在两端一致时允许"));
-            } else if(resuming){
-                if(SystemClock.elapsedRealtime()>=invitation.expires){retry=false;reason="重连已过期，请重新配对";return;}
-                byte[] key;
-                try {key=PersonalPassword.load(getSharedPreferences("remote",0));}
-                catch(Exception ex){reason="无法读取个人密码，请重新设置";return;}
-                try {
-                    byte[] prior=invitation.ticket;
-                    channel.connect(host,room.isEmpty()?"":Channel.resumeRoom(prior));
-                    verifying=true;
-                    channel.resume(prior,key);
-                    verifying=false;
-                    retry=false;
-                } finally {java.util.Arrays.fill(key,(byte)0);}
-            } else {
-                channel.connect(host,room);
-                try {channel.pair(invitation.pc,invitation.phone);}
-                finally {invitation.pc=invitation.phone=null;}
+            String pin=prefs.getString("pcPin","");
+            if(PersonalPassword.isFactory(prefs)){reason="请先在两端设置个人密码";return;}
+            key=PersonalPassword.load(prefs);
+            if(prefs.contains("route")){
+                try{route=PersonalIdentity.loadRoute(prefs,pin);}
+                catch(Exception e){reason="授权记录无法读取，请核实电脑后重新授权";return;}
             }
-            channel.send(new byte[]{3,(byte)(height==1440?1:0),(byte)(enroll?5:invitation.personal?3:1)});
-            byte[] route=null, config;
-            try{
-                if(enroll){
-                    route=channel.receive();
-                    if((route.length!=66&&route.length!=82&&route.length!=98)||route[0]!=7||route[65]!=2)throw new GeneralSecurityException();
-                }
-                config=channel.receive();
-                if(config[0]!=4) throw new IOException();
-                if(invitation.personal){
-                    if(config.length<3||config[1]!=3)throw new GeneralSecurityException();
-                    if(invitation.internet && (config.length!=3 || config[2]!=2))throw new GeneralSecurityException();
-                    channel.allowConfirmation(false);
-                    PersonalIdentity.remember(prefs,channel.peerIdentity,host,!room.isEmpty(),invitation.qhd,invitation.internet,route);
-                }
-            }finally{if(route!=null)java.util.Arrays.fill(route,(byte)0);}
-            if(config.length>=2&&config[1]==(invitation.personal?3:1)){
-                config[1]=4;
-                byte[] record=java.util.Arrays.copyOfRange(config,1,config.length);
-                java.util.Arrays.fill(config,(byte)0);
-                config=record;
-                channel.send(new byte[]{6});
-                recoverable=!invitation.personal;
-            }
-            try {
-                if(!invitation.internet){
-                    prefs.edit().remove("wake").apply();
-                    Wake.remember(this,room.isEmpty()?"":host,config);
-                }
-            }
-            catch(Exception skip) { ui.post(()->toast("当前网卡或系统不支持保存唤醒资料")); }
-            finally {java.util.Arrays.fill(config,(byte)0);}
+            android.net.ConnectivityManager cm=getSystemService(android.net.ConnectivityManager.class);
+            android.net.Network net=cm.getActiveNetwork();
+            String host=null;
+            try{host=LanDiscovery.find(cm,net,route);}catch(IOException unavailable){}
             if(closed)return;
-            ui.post(()->hint.setText("已配对，正在接收桌面…"));
-            writer=new Thread(this::sendEvents,"input"); writer.start();
+            if(host!=null){
+                invitation.internet=false;
+                channel.connect(host,"",44229);
+            }else if(!invitation.internet || route==null){
+                reason="局域网未找到电脑。请检查两端是否在同一网络、电脑已开启连接，并允许家庭网络访问。";
+                return;
+            }else{
+                ui.post(()->hint.setText("正在获取已授权电脑的加密地址…"));
+                byte[] local=null;
+                if(!DirectPath.vpn(cm,net)){
+                    try{
+                        byte[] target=route.length>=81&&(route[65]&0xe0)==0x20?
+                            java.util.Arrays.copyOfRange(route,65,81):InetAddress.getByName("2001:4860:4860::8888").getAddress();
+                        local=ReturnPath.phone(cm,net,target);
+                    }catch(DirectPath.Failure noV6){}
+                }
+                try(Discovery client=new Discovery(route)){
+                    discovery=client;
+                    if(closed)return;
+                    fresh=client.find(local);
+                }catch(Exception offline){
+                    if(closed)return;
+                    ui.post(()->hint.setText("自动发现未响应，正在尝试上次的直连地址…"));
+                }finally{discovery=null;}
+                if(closed)return;
+                byte[] current=fresh!=null?fresh:route;
+                if(current.length<81){reason="未获取到公网地址，请确认电脑已开启互联网连接，并有可直连的网络。";return;}
+                byte[] targets=DirectPath.resolve(current,"",DirectPath.hasIPv6(cm,net));
+                if((targets[0]&0xe0)!=0x20 && targets.length==16)local=null;
+                if(fresh!=null)ui.post(()->hint.setText("已找到电脑，正在建立加密直连…"));
+                byte[] secret=java.util.Arrays.copyOf(route,64);
+                try {channel.connect(new InternetLink(this,secret,targets,local));}
+                catch(DirectPath.Failure failure){
+                    reason=fresh==null?"自动发现和直连均未成功，请确认电脑已开启互联网连接，稍后重试。":
+                        DirectPath.vpn(cm,net)?"已找到电脑，当前 VPN 路由未能直连。":
+                        "已找到电脑，但网络未能直连。请检查两端是否有可达的公网地址，以及路由器是否允许 UDP 44230。";
+                    return;
+                }finally{java.util.Arrays.fill(secret,(byte)0);}
+            }
+            if(closed)return;
+            verifying=true;
+            ui.post(()->hint.setText("正在核对个人密码与设备身份…"));
+            channel.personal(key,PersonalIdentity.load(),pin,"");
+            channel.allowConfirmation(true);
+            if(!invitation.internet && pin.isEmpty())
+                ui.post(()->hint.setText("请在电脑上核对以下校验值\n\n"+channel.checkCode+"\n\n只在两端一致时授权"));
+            channel.send(new byte[]{3,(byte)(height==1440?1:0),(byte)(invitation.internet?3:5)});
+            if(!invitation.internet){
+                enrollment=channel.receive();
+                if((enrollment.length!=66&&enrollment.length!=82&&enrollment.length!=98)||enrollment[0]!=7||enrollment[65]!=2)
+                    throw new GeneralSecurityException();
+            }
+            byte[] config=channel.receive();
+            if(config.length<3||config[0]!=4||config[1]!=3||
+                (invitation.internet&&(config.length!=3||config[2]!=2)))throw new GeneralSecurityException();
+            channel.allowConfirmation(false);
+            PersonalIdentity.remember(prefs,channel.peerIdentity,"",false,invitation.qhd,invitation.internet,enrollment);
+            if(fresh!=null)PersonalIdentity.updateRoute(prefs,pin,fresh);
+            channel.send(new byte[]{6});
+            if(!invitation.internet){
+                prefs.edit().remove("wake").apply();
+                try{Wake.remember(this,"",java.util.Arrays.copyOfRange(config,1,config.length));}
+                catch(Exception ignored){}
+            }
+            java.util.Arrays.fill(config,(byte)0);
+            for(byte[] value:new byte[][]{key,route,fresh,enrollment})if(value!=null)java.util.Arrays.fill(value,(byte)0);
+            verifying=false;
+            if(closed)return;
+            ui.post(()->hint.setText("已验证身份，正在接收桌面…"));
+            writer=new Thread(this::sendEvents,"input");writer.start();
             while(!closed){
                 byte[] frame=channel.receive();
-                if(frame.length==1&&frame[0]==17){reason="电脑已停止共享";recoverable=false;return;}
-                if((frame.length==2&&frame[0]==18&&frame[1]==0)||
-                   (frame.length==18&&frame[0]==18&&frame[1]==1)){
-                    pauseDesktop(frame);
-                    continue;
+                if(frame.length==1&&frame[0]==17){reason="电脑已停止共享";return;}
+                if((frame.length==2&&frame[0]==18&&frame[1]==0)||(frame.length==18&&frame[0]==18&&frame[1]==1)){
+                    pauseDesktop(frame);continue;
                 }
-                if(frame[0]!=5||frame.length<14){recoverable=false;throw new IOException();}
+                if(frame.length<14||frame[0]!=5)throw new IOException();
                 paused=false;
                 enqueueFrame(frame);
             }
-        } catch(Channel.IdentityMismatch ex){reason="电脑身份或 ID 不匹配，已拒绝连接。请先核实电脑。";}
-          catch(DirectPath.Failure ex){reason=ex.getMessage();networkHelp=ex.networkHelp;}
-          catch(ConnectException|UnknownHostException ex) { reason=invitation.personal?"请检查地址和网络，并在电脑开启密码通道":"连接失败，请核对地址并先在电脑允许连接"; }
-          catch(SocketTimeoutException ex){ reason="连接超时，请检查网络后重新配对"; }
-          catch(GeneralSecurityException ex){ recoverable=false;reason=invitation.personal?"身份验证失败，请检查个人密码和手机授权":"身份校验失败，请重新交换配对码"; }
-          catch(EOFException ex){ reason=ready?"电脑已停止共享":"对端未通过配对或编码器未就绪，请检查电脑端"; }
-          catch(javax.net.ssl.SSLException ex){reason="中继安全连接失败，请检查证书和域名";}
-          catch(IOException ex){reason="连接已关闭，请核对地址和电脑端状态";}
-          catch(LinkageError ex){reason="当前设备无法加载互联网模块，请更新安装包";}
-          catch(Exception ex){ reason="连接或视频格式异常，请检查设备兼容性"; }
+        }catch(Channel.IdentityMismatch ex){reason="电脑身份不匹配，已拒绝连接。";}
+        catch(GeneralSecurityException ex){reason="验证失败，请检查个人密码和手机授权。";}
+        catch(DirectPath.Failure ex){reason="电脑地址不可用于直连，请检查网络。";}
+        catch(IOException ex){reason=verifying?"验证未完成，请检查个人密码和电脑授权。":"连接中断，可再次点「连接电脑」。";}
+        catch(LinkageError ex){reason="当前设备无法加载直连模块，请更新安装包。";}
+        catch(Exception ex){reason="未能连接，请检查网络或更新两端。";}
         finally {
-            if(invitation.personal && !reason.equals("电脑已停止共享") &&
-                (reason.startsWith("对端")||reason.startsWith("连接已关闭")||reason.startsWith("连接超时")))
-                reason=ready?"连接已中断，可再次点击个人密码连接":"请核对个人密码、电脑授权和通道状态";
-            if(invitation.internet&&!connected&&reason.startsWith("请核对个人密码"))
-                reason="直连未建立，请检查手机网络及电脑「跨网帮助」";
-            if(enroll && !ready && reason.startsWith("请核对个人密码"))
-                reason="绑定未完成，请核对密码和授权，并将电脑端更新至 1.4.0 或以上";
-            boolean allow=retry||recoverable, failed=verifying;
-            String message=failed?"验证未通过，请核对两端的个人密码和电脑状态":
-                retry?"重连未完成，请检查网络、个人密码和电脑状态":reason;
-            ui.post(()->{
-                if(closed)return;
-                if(failed)invitation.failures++;
-                finishSession(message,allow);
-            });
+            for(byte[] value:new byte[][]{key,route,fresh,enrollment})if(value!=null)java.util.Arrays.fill(value,(byte)0);
+            String message=reason;
+            ui.post(()->{if(!closed)end(message);});
         }
     }
 
@@ -465,7 +409,7 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
             if(closed||paused)return;
             long now=SystemClock.elapsedRealtime();
             int fps=Math.round(1000f*frames/(now-window));
-            stats.setText((mobile!=null?"移动直连  ":invitation.internet?"直连  ":"")+height+"p  ·  "+fps+" fps  ·  "+ping+" ms");
+            stats.setText((invitation.internet?"互联网  ":"局域网  ")+height+"p  ·  "+fps+" fps  ·  "+ping+" ms");
             if(android.util.Log.isLoggable("MyRemotePerf",android.util.Log.DEBUG))
                 android.util.Log.d("MyRemotePerf",height+","+frames+","+(now-window)+","+ping);
             stats.setTextColor(fps>30?0xff8de7cd:0xffffd495);
@@ -477,21 +421,8 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
         if(closed)return;
         graceful=!allowRetry&&writer!=null;
         closed=true;ready=false;
-        if(invitation!=null){
-            if(allowRetry&&recoverable){
-                invitation.clear();
-                invitation.ticket=channel.copyTicket();
-                invitation.expires=SystemClock.elapsedRealtime()+120000;
-                invitation.failures=0;
-                reason="连接中断，电脑仍在等待时可用个人密码重连";
-            }
-            if(allowRetry&&invitation.ticket!=null&&invitation.failures<3&&SystemClock.elapsedRealtime()<invitation.expires)
-                MainActivity.remember(invitation);
-            else {
-                if(invitation.failures>=3)reason="验证失败 3 次，请重新配对";
-                invitation.clear();
-            }
-        }
+        Discovery pending=discovery;
+        if(pending!=null)pending.close();
         ui.removeCallbacksAndMessages(null);
         if(renderer!=null)renderer.interrupt();
         events.clear();
@@ -504,16 +435,10 @@ public final class RemoteActivity extends Ui implements SurfaceHolder.Callback, 
             if(writer!=null)writer.interrupt();
             channel.close();
         }
-        if(mobile!=null)mobile.close();
-        setResult(RESULT_OK,new Intent().putExtra("reason",reason).putExtra("networkHelp",networkHelp)
-            .putExtra("cellular",mobile!=null));
+        setResult(RESULT_OK,new Intent().putExtra("reason",reason));
         finish();
     }
     @Override protected void onStop(){super.onStop();end("已离开远程桌面，连接已关闭");}
-    @Override protected void onDestroy(){
-        if(mobile!=null)mobile.close();
-        super.onDestroy();
-    }
     @Override public void onBackPressed(){
         if(compose.getVisibility()==View.VISIBLE)keyboard();
         else if(upper.opened()&&ready)upper.setOpen(false);

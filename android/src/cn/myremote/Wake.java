@@ -45,17 +45,7 @@ final class Wake {
         Cipher c=Cipher.getInstance("AES/GCM/NoPadding");
         c.init(Cipher.DECRYPT_MODE,key(ALIAS),new GCMParameterSpec(128,blob,0,12));
         String[] data=new String(c.doFinal(blob,12,blob.length-12),StandardCharsets.UTF_8).split("\\|",-1);
-        if (!data[3].isEmpty()) {
-            if (data[2].isEmpty()) return "上次跨网连接未配置唤醒桥，请在电脑端设置";
-            byte[] key=hex(data[2]);
-            StringBuilder room=new StringBuilder();
-            byte[] id=MessageDigest.getInstance("SHA-256").digest(key);
-            for(int i=0;i<16;i++) room.append(String.format(java.util.Locale.US,"%02X",id[i]));
-            try(Channel bridge=new Channel()) {
-                bridge.connect(data[3],room.toString()); bridge.wakeBridge(key);
-            }
-            return "唤醒桥已发送魔术包，请等待电脑恢复";
-        }
+        if(data.length!=4||!data[3].isEmpty())return "请先在局域网连接一次";
         byte[] mac=hex(data[0]);
         ByteBuffer magic=ByteBuffer.allocate(102);
         for(int i=0;i<6;i++) magic.put((byte)0xff);

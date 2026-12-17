@@ -50,6 +50,7 @@ internal sealed class InternetStream : Stream
         [DllImport(Module)] internal static extern int mr_host([In] byte[] key,int n,[In] byte[] targets,int size);
         [DllImport(Module)] internal static extern int mr_assisted([In] byte[] key,int n,[In] byte[] targets,int size,
             [In] byte[] phone,int len,int seconds);
+        [DllImport(Module)] internal static extern void mr_hint(int id,[In] byte[] phone,int n);
         [DllImport(Module)] internal static extern int mr_status(int id);
         [DllImport(Module)] internal static extern int mr_direct(int id);
         [DllImport(Module)] internal static extern void mr_stop(int id);
@@ -60,7 +61,7 @@ internal sealed class InternetStream : Stream
     int id;
     InternetStream(int handle) => id = handle;
     public bool Direct => Native.mr_direct(Volatile.Read(ref id)) == 1;
-    public static async Task<Session.Pipe> Accept(PersonalHost host, DirectRoute route, Action ready, CancellationToken ct, ReturnPath? assist=null)
+    public static async Task<Session.Pipe> Accept(PersonalHost host, DirectRoute route, Action ready, CancellationToken ct, ReturnPath? assist=null,Action<string>? report=null)
     {
         ct.ThrowIfCancellationRequested();
         var bind=DirectRoute.Pack(route.Bind);
@@ -75,6 +76,8 @@ internal sealed class InternetStream : Stream
         finally {CryptographicOperations.ZeroMemory(key);}
         if(handle<=0) throw new IOException();
         var transport = new InternetStream(handle);
+        using var pending=CancellationTokenSource.CreateLinkedTokenSource(ct);
+        Task? discovery=null;
         try
         {
             bool announced=false;
@@ -83,12 +86,20 @@ internal sealed class InternetStream : Stream
                 ct.ThrowIfCancellationRequested();
                 int state=Native.mr_status(handle);
                 if(state<0) throw new IOException("直连启动失败，请检查家庭网卡和 UDP 44230。");
-                if(state>=1 && !announced) {ready();announced=true;}
+                if(state>=1 && !announced) {
+                    ready();announced=true;
+                    if(report!=null && state==1){
+                        if(route.Advertise.Length==0)report("没有可直连的公网地址 · 可在局域网连接");
+                        else discovery=Discovery.Run(host.CopyInternetKey(),route,
+                            ip=>Native.mr_hint(handle,ip,ip.Length),report,pending.Token);
+                    }
+                }
                 if(state==2) return new Session.Pipe(null,transport);
                 await Task.Delay(125,ct);
             }
         }
         catch {transport.Dispose(); throw;}
+        finally {pending.Cancel();if(discovery!=null)await discovery;}
     }
     void Stop()
     {

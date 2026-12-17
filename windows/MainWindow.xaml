@@ -6,36 +6,6 @@
  Background="#F3F6FC" FontFamily="Microsoft YaHei UI" FontSize="14"
  Foreground="#162944" UseLayoutRounding="True" TextOptions.TextFormattingMode="Display">
  <Window.Resources>
-  <Style TargetType="ComboBox">
-   <Setter Property="Template">
-    <Setter.Value>
-     <ControlTemplate TargetType="ComboBox">
-      <Grid>
-       <ToggleButton Focusable="False" Cursor="Hand"
-        IsChecked="{Binding IsDropDownOpen, RelativeSource={RelativeSource TemplatedParent}, Mode=TwoWay}">
-        <ToggleButton.Template>
-         <ControlTemplate TargetType="ToggleButton">
-          <Border x:Name="border" Background="#F8FAFF" BorderBrush="#CFDAEE" BorderThickness="1" CornerRadius="8">
-           <Path Data="M0 0 L5 5 10 0" Stroke="#516889" StrokeThickness="1.6" HorizontalAlignment="Right" VerticalAlignment="Center" Margin="0,0,15,0"/>
-          </Border>
-          <ControlTemplate.Triggers>
-           <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="border" Property="BorderBrush" Value="#2357D9"/></Trigger>
-          </ControlTemplate.Triggers>
-         </ControlTemplate>
-        </ToggleButton.Template>
-       </ToggleButton>
-       <TextBlock Text="{TemplateBinding Text}" TextTrimming="CharacterEllipsis" Margin="12,0,35,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-       <Popup x:Name="PART_Popup" Placement="Bottom" IsOpen="{TemplateBinding IsDropDownOpen}" AllowsTransparency="True" Focusable="False">
-        <Border Background="White" Padding="6" Margin="0,3" CornerRadius="8" BorderThickness="1" BorderBrush="#CFDAEE"
-                Width="{Binding ActualWidth,RelativeSource={RelativeSource TemplatedParent}}">
-         <ScrollViewer MaxHeight="180"><ItemsPresenter/></ScrollViewer>
-        </Border>
-       </Popup>
-      </Grid>
-     </ControlTemplate>
-    </Setter.Value>
-   </Setter>
-  </Style>
   <Style TargetType="Button">
    <Setter Property="Cursor" Value="Hand"/>
    <Setter Property="Foreground" Value="#FFFFFF"/>
@@ -53,17 +23,6 @@
     </ControlTemplate></Setter.Value>
    </Setter>
   </Style>
-  <Style TargetType="TextBox">
-   <Setter Property="BorderBrush" Value="#CFDAEE"/><Setter Property="Height" Value="40"/>
-   <Setter Property="VerticalContentAlignment" Value="Center"/><Setter Property="Padding" Value="10,0"/>
-   <Setter Property="Background" Value="#F8FAFF"/>
-   <Setter Property="Template"><Setter.Value><ControlTemplate TargetType="TextBox">
-    <Border BorderBrush="{TemplateBinding BorderBrush}" Background="{TemplateBinding Background}" CornerRadius="8" BorderThickness="1">
-     <ScrollViewer x:Name="PART_ContentHost" Margin="{TemplateBinding Padding}"/>
-    </Border>
-   </ControlTemplate></Setter.Value></Setter>
-   <Style.Triggers><Trigger Property="IsKeyboardFocused" Value="True"><Setter Property="BorderBrush" Value="#2357D9"/></Trigger></Style.Triggers>
-  </Style>
  </Window.Resources>
  <StackPanel Margin="30,24,30,21">
   <DockPanel Margin="0,0,0,22">
@@ -75,8 +34,6 @@
    <TextBlock Text="Windows  被控端" Foreground="#637795" VerticalAlignment="Center"/>
    <Button x:Name="personal" Content="个人密码" DockPanel.Dock="Right" Click="OpenPassword" Width="98" Height="34"
            Foreground="#2357D9" Background="#E3ECFF" Margin="12,0,0,0"/>
-   <Button Content="跨网帮助" DockPanel.Dock="Right" Click="ShowNetworkHelp" Width="84" Height="34"
-           Foreground="#385785" Background="#E8EFFB" Margin="12,0,0,0"/>
    <Border HorizontalAlignment="Right" Background="White" CornerRadius="16" Padding="14,7">
     <StackPanel Orientation="Horizontal">
      <Ellipse Width="8" Height="8" Fill="#899BB4" x:Name="dot" Margin="0,0,8,0"/>
@@ -111,72 +68,25 @@
        <Path Data="M216 182 H233" Stroke="White" StrokeThickness="2" StrokeStartLineCap="Round" StrokeEndLineCap="Round"/>
       </Canvas>
      </Viewbox>
-     <TextBlock x:Name="identifierLabel" Text="电脑配对码" Foreground="#DEE9FF"/>
-     <DockPanel>
-      <Button x:Name="refresh" DockPanel.Dock="Right" Click="Renew" Content="换一组" Foreground="White" Background="#30FFFFFF" Width="68" Height="31"/>
-      <TextBlock x:Name="code" Foreground="White" FontFamily="Consolas" FontWeight="Bold" FontSize="35" Margin="0,5,0,0"/>
-     </DockPanel>
-     <TextBlock x:Name="identifierHelp" Text="将这组数字填入手机，连接后自动失效。" Foreground="#CEE0FF" FontSize="13" Margin="0,8,0,0"/>
+     <TextBlock x:Name="trustTitle" FontWeight="SemiBold" FontSize="19" Foreground="White" Margin="0,6,0,6"/>
+     <TextBlock Text="锁屏后暂停画面和操作。解锁后，在手机上点「继续远控」。" TextWrapping="Wrap" LineHeight="21" FontSize="13" Foreground="#DCEAFF"/>
     </StackPanel>
    </Border>
    <Border Grid.Column="2" Background="White" CornerRadius="20" Padding="26,22">
     <StackPanel VerticalAlignment="Center">
      <StackPanel x:Name="form">
-      <UniformGrid Columns="2" Height="40">
-       <Button x:Name="pairMode" Content="配对码连接" Click="SwitchAuth"/>
-       <Button x:Name="passwordMode" Content="个人密码连接" Click="SwitchAuth"/>
-      </UniformGrid>
-      <Border CornerRadius="10" Background="#F0F4FB" Padding="4" Margin="0,16,0,16">
-       <UniformGrid Columns="3" Height="34">
+      <DockPanel Margin="0,0,0,20">
+       <Button DockPanel.Dock="Right" x:Name="forget" Content="解除授权" Click="Forget" Background="#FFF0F1" Foreground="#B63249" Width="84" Height="32"/>
+       <TextBlock x:Name="phoneStatus" FontSize="19" FontWeight="Bold" VerticalAlignment="Center"/>
+      </DockPanel>
+      <Border CornerRadius="12" Background="#EFF4FC" Padding="4">
+       <UniformGrid Columns="2" Height="38">
         <Button Content="局域网" x:Name="direct" Click="ChangeMode"/>
         <Button Content="互联网" x:Name="internetTab" Click="ChangeMode"/>
-        <Button Content="自建中继" x:Name="relay" Click="ChangeMode"/>
        </UniformGrid>
       </Border>
-      <Border x:Name="internetPanel" Margin="0,0,0,12" Background="#F0F5FF" CornerRadius="10" Padding="14,12" Visibility="Collapsed">
-       <StackPanel>
-        <TextBlock x:Name="internetState" Foreground="#1745B4" FontWeight="SemiBold" FontSize="15" TextWrapping="Wrap"/>
-        <TextBlock x:Name="internetHelp" Foreground="#365178" FontSize="13" TextWrapping="Wrap" LineHeight="21" Margin="0,6,0,0"/>
-        <Expander x:Name="assistPanel" Header="双向直连 · 热点或普通直连超时" Margin="0,6,0,0" Foreground="#1745B4">
-         <StackPanel>
-          <DockPanel Margin="0,6,0,4">
-           <Button x:Name="homeGenerate" Content="电脑地址码" Click="GenerateHomeCode" Width="94" Height="31" Margin="0,0,6,0"/>
-           <TextBox x:Name="homeCode" Height="31" Padding="5,3" IsReadOnly="True" ToolTip="复制到手机的「直连地址」，10 分钟有效"/>
-          </DockPanel>
-          <TextBlock Text="下方粘贴手机的双向直连码，再开启通道。仅向该手机发起请求，最长 12 小时。清空可恢复普通直连。" FontSize="12" TextWrapping="Wrap" Margin="0,2,0,4"/>
-          <TextBox x:Name="assistCode" MaxLength="100" Height="32" Padding="7,3" IsUndoEnabled="False" InputMethod.IsInputMethodEnabled="False" ToolTip="MR5- 开头的加密码，仅在本次窗口内使用"/>
-         </StackPanel>
-        </Expander>
-       </StackPanel>
-      </Border>
-      <TextBlock Text="电脑地址" FontWeight="SemiBold" x:Name="addressLabel"/>
-      <ComboBox x:Name="addresses" Height="38" Margin="0,7,0,0" VerticalContentAlignment="Center" Padding="10,5"/>
-      <StackPanel x:Name="online" Visibility="Collapsed">
-       <TextBox x:Name="server" Margin="0,7,0,0" MaxLength="255"/>
-       <TextBlock Text="中继访问密钥  ·  仅用于注册房间" FontSize="13" Margin="0,10,0,5"/>
-       <PasswordBox x:Name="accessKey" MaxLength="64" Height="33" Padding="9,3" VerticalContentAlignment="Center" BorderBrush="#CFDAEE"/>
-       <DockPanel Margin="0,9,0,0">
-        <TextBlock x:Name="room" FontFamily="Consolas" FontSize="16" Foreground="#2357D9"/>
-        <Expander Header="异地唤醒" FontSize="12" HorizontalAlignment="Right" x:Name="advanced">
-         <PasswordBox x:Name="wakeKey" ToolTip="填入唤醒桥的 64 位十六进制密钥" MaxLength="64" Width="150" Height="29"/>
-        </Expander>
-       </DockPanel>
-      </StackPanel>
-      <StackPanel x:Name="pairFields">
-      <TextBlock Text="手机配对码" Margin="0,16,0,7" FontWeight="SemiBold"/>
-      <Grid>
-       <TextBox x:Name="phone" MaxLength="8" FontSize="17" IsUndoEnabled="False" InputMethod.IsInputMethodEnabled="False" TextChanged="PhoneChanged"/>
-       <TextBlock x:Name="hint" Text="输入手机上显示的 8 位数字" Foreground="#8290A9" Margin="12,0" VerticalAlignment="Center" IsHitTestVisible="False"/>
-      </Grid>
-      <TextBlock Text="允许查看和操作桌面。断线后原手机可在 2 分钟内重连。" FontSize="12" Foreground="#617590" Margin="0,16,0,14" TextWrapping="Wrap"/>
-      </StackPanel>
-      <StackPanel x:Name="personalFields" Visibility="Collapsed">
-       <DockPanel Margin="0,16,0,10">
-        <Button DockPanel.Dock="Right" x:Name="forget" Content="解除授权" Click="Forget" Background="#FFF0F1" Foreground="#B63249" Width="84" Height="32"/>
-        <TextBlock x:Name="phoneStatus" FontWeight="SemiBold" VerticalAlignment="Center"/>
-       </DockPanel>
-       <TextBlock Text="首次连接需在电脑确认。开启期间，已授权手机可重新连接并操作桌面，手机退出后电脑保持等待。" Foreground="#617590" FontSize="13" TextWrapping="Wrap" LineHeight="21" Margin="0,0,0,16"/>
-      </StackPanel>
+      <TextBlock x:Name="modeHelp" TextWrapping="Wrap" Foreground="#425979" Margin="0,18,0,12" LineHeight="23" MinHeight="69"/>
+      <TextBlock Text="开启后，已授权手机可以凭个人密码查看和操作桌面。手机断开后，电脑继续等待连接。" Foreground="#617590" TextWrapping="Wrap" LineHeight="21" FontSize="13" Margin="0,0,0,20"/>
      </StackPanel>
      <StackPanel x:Name="requestPanel" Visibility="Collapsed" Margin="0,8,0,14">
       <TextBlock Text="确认授权这部手机？" FontSize="21" FontWeight="Bold"/>
@@ -187,7 +97,7 @@
        <Button Content="一致，授权此手机" Click="AllowPhone" Margin="5,0,0,0"/>
       </UniformGrid>
      </StackPanel>
-     <Button x:Name="toggle" Click="Toggle" FontSize="15" Height="45" Content="允许连接"/>
+     <Button x:Name="toggle" Click="Toggle" FontSize="15" Height="45" Content="开启连接"/>
      <StackPanel x:Name="passwordPanel" Visibility="Collapsed">
       <TextBlock Text="个人密码" FontSize="21" FontWeight="Bold"/>
       <TextBlock x:Name="passwordNote" Foreground="#46608B" TextWrapping="Wrap" Margin="0,12,0,20" LineHeight="22"/>
@@ -207,7 +117,7 @@
   </Grid>
   <DockPanel Margin="3,18,2,0">
    <TextBlock x:Name="hotkey" DockPanel.Dock="Right" VerticalAlignment="Center" Text="Ctrl + Alt + F10  停止共享" Foreground="#657895" FontSize="12"/>
-   <TextBlock x:Name="detail" TextWrapping="Wrap" Foreground="#425979" FontSize="13" Text="仅向信任的人提供配对码。"/>
+   <TextBlock x:Name="detail" TextWrapping="Wrap" Foreground="#425979" FontSize="13" Text="开启后，在手机端点「连接电脑」。"/>
   </DockPanel>
  </StackPanel>
 </Window>

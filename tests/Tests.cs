@@ -32,21 +32,10 @@ internal static class Tests
             var app = new Application();
             string previewProfile = Path.GetFullPath($".work/preview-{Guid.NewGuid():N}.bin");
             var win = new MainWindow(previewProfile);
-            if (args[0].StartsWith("preview-personal"))
-            {
-                ((Button)win.FindName("passwordMode")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if(args[0].EndsWith("-relay"))((Button)win.FindName("relay")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                if(args[0].EndsWith("-internet"))((Button)win.FindName("internetTab")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-                File.Delete(previewProfile);
-            }
             if (args[0] == "preview-password")
                 ((Button)win.FindName("personal")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             ((TextBlock)win.FindName("machine")).Text = "DESKTOP-MR";
-            ((TextBlock)win.FindName("code")).Text = args[0].StartsWith("preview-personal")?"34BA 712C 85F0 429D":"3628 1590";
-            var combo = (ComboBox)win.FindName("addresses");
-            combo.ItemsSource = new[] { new Adapter("以太网",IPAddress.Parse("192.168.1.25"),"","") }; combo.SelectedIndex = 0;
-            if (args[0]=="preview-personal-internet")
-                ((TextBlock)win.FindName("internetState")).Text="检测到公网 IPv6 地址 · 待外网验证";
+            File.Delete(previewProfile);
             var root = (FrameworkElement)win.Content;
             root.Measure(new Size(826,double.PositiveInfinity));
             root.Arrange(new Rect(0,0,826,root.DesiredSize.Height));

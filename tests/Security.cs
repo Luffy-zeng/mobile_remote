@@ -89,6 +89,7 @@ internal static class Security
     public static async Task<int> Run()
     {
         CheckDesktop();
+        await DiscoveryTests.Run();
         await CheckAddresses();
         foreach (var ip in new[]{"0.0.0.0","127.0.0.1","100.64.1.1","100.127.255.254","169.254.0.1","172.28.0.1",
             "10.3.2.1","192.168.1.1","192.0.2.1","198.51.100.42","203.0.113.7","2001:db8::1","::1","fc00::2","fe80::2","ff02::1"})
@@ -141,6 +142,11 @@ internal static class Security
             byte[] route=System.Security.Cryptography.RandomNumberGenerator.GetBytes(64);
             using(var host=new PersonalHost(profile)){
                 await RejectInternet(host,"局域网");
+                try{
+                    await PersonalSession.Run(opts with {Auto=true},host,password,
+                        _=>throw new Exception("Factory listener opened"),(_,_)=>throw new Exception(),default);
+                    throw new Exception("Factory authorization accepted");
+                }catch(InvalidOperationException e) when(e.Message.Contains("出厂密码")){}
                 host.Remember(peer);
             }
             using(var legacy=new PersonalHost(profile)){

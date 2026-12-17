@@ -33,6 +33,8 @@ internal record Adapter(string Name, IPAddress IP, string Mac, string Broadcast)
 
 internal record Options(Adapter Local, string Pc, string Phone, string Relay, string Room, string WakeKey, string AccessKey)
 {
+    public bool Auto {get;init;}
+    public Func<IPAddress,bool>? Admit {get;init;}
     public bool Internet { get; init; }
     public ReturnPath? Assist { get; init; }
     public DirectRoute? Direct { get; init; }
@@ -160,7 +162,13 @@ internal static class Session
             using var listener = new TcpListener(opt.Local.IP, port);
             listener.Start(1);
             ready();
-            socket = await listener.AcceptTcpClientAsync(ct);
+            var mask=opt.Auto?AutoConnect.Mask(opt.Local):null;
+            while(true){
+                socket=await listener.AcceptTcpClientAsync(ct);
+                if(mask==null || (socket.Client.RemoteEndPoint is IPEndPoint peer && AutoConnect.InSubnet(opt.Local.IP,mask,peer.Address)
+                    && opt.Admit?.Invoke(peer.Address)==true))break;
+                socket.Dispose();
+            }
             stream = socket.GetStream();
         }
         else

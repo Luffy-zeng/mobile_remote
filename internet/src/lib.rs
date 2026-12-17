@@ -13,6 +13,8 @@ struct Link {
     status: AtomicI32, // 0 joining, 1 waiting, 2 authenticated, negative on failure
     direct: AtomicI32,
     stop: Notify,
+    hint: Mutex<Option<(SocketAddr,tokio::time::Instant)>>,
+    changed: Notify,
     tx: AsyncMutex<Option<SendStream>>,
     rx: AsyncMutex<Option<RecvStream>>,
 }
@@ -42,24 +44,27 @@ async fn accept(ep:&Endpoint, peer:EndpointId, l:&Link) -> Result<Connection,i32
 // A paired phone has explicitly supplied a short-lived return address. Both
 // parties send from their real QUIC sockets. The phone still initiates the
 // only data stream. No remote discovery, forwarding or anonymous listener.
-async fn prepare_path(ep:&Endpoint, peer:EndpointId, assist:Option<(SocketAddr,u32)>) {
-    if let Some((addr,seconds))=assist {
-        let until=tokio::time::Instant::now()+Duration::from_secs(seconds as u64);
-        while tokio::time::Instant::now()<until {
+async fn prepare_path(ep:&Endpoint, peer:EndpointId, l:&Link, assist:Option<(SocketAddr,u32)>) {
+    let initial=assist.map(|(addr,s)|(addr,tokio::time::Instant::now()+Duration::from_secs(s as u64)));
+    loop {
+        let hint=l.hint.lock().ok().and_then(|entry|*entry).or(initial);
+        if let Some((addr,_))=hint.filter(|(_,until)|tokio::time::Instant::now()<*until) {
             let target=EndpointAddr::new(peer).with_ip_addr(addr);
             // Only a connection attempt. This ALPN cannot open a desktop session.
             if let Ok(Ok(c))=timeout(Duration::from_millis(240),
                 ep.connect(target,b"my-remote/path/1")).await {c.close(0u32.into(),b"");}
-            tokio::time::sleep(Duration::from_secs(6)).await;
-        }
+            tokio::select! {
+                _=tokio::time::sleep(Duration::from_secs(3))=>{},
+                _=l.changed.notified()=>{}
+            }
+        } else {l.changed.notified().await;}
     }
-    std::future::pending::<()>().await
 }
 async fn session(ep:&Endpoint, peer:EndpointId, addresses:&[SocketAddr], host:bool, l:&Link,assist:Option<(SocketAddr,u32)>) -> Result<(),i32>{
     let connection=if host {
         tokio::select! {
             c=accept(ep,peer,l)=>c?,
-            _=prepare_path(ep,peer,assist)=>return Err(-3)
+            _=prepare_path(ep,peer,l,assist)=>return Err(-3)
         }
     } else {
         let mut target=EndpointAddr::new(peer);
@@ -175,6 +180,7 @@ fn start_with_path(secret:&[u8;64], host:bool, raw:&[u8], assist:Option<(SocketA
     let (key,peer)=if host {(a,b.public())}else{(b,a.public())};
     let id=NEXT.fetch_add(1,Relaxed);
     let l=Arc::new(Link{status:AtomicI32::new(0),direct:AtomicI32::new(0),stop:Notify::new(),
+        hint:Mutex::new(None),changed:Notify::new(),
         tx:AsyncMutex::new(None),rx:AsyncMutex::new(None)});
     map.insert(id,l.clone());
     runtime.spawn(run(l,host,key,peer,targets,assist));
@@ -231,6 +237,17 @@ mod win {
         let Some(addr)=public_v6(std::slice::from_raw_parts(phone,16)) else{return 0};
         start_with_path(&*secret.cast::<[u8;64]>(),true,std::slice::from_raw_parts(raw,n as usize),
             Some((addr,seconds as u32)))
+    }
+    #[no_mangle]
+    pub unsafe extern "C" fn mr_hint(id:i32,phone:*const u8,size:i32){
+        if phone.is_null() || size!=16 {return}
+        let Some(l)=get(id) else{return};
+        if l.status.load(Acquire)!=1{return}
+        let Some(addr)=public_v6(std::slice::from_raw_parts(phone,16)) else{return};
+        if let Ok(mut entry)=l.hint.lock(){
+            *entry=Some((addr,tokio::time::Instant::now()+Duration::from_secs(18)));
+            l.changed.notify_one();
+        };
     }
     #[no_mangle]
     pub unsafe extern "C" fn mr_read(id:i32,b:*mut u8,n:i32)->i32{

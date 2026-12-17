@@ -31,7 +31,7 @@ final class PersonalIdentity {
         if(!pin.matches("[A-F0-9]{64}"))throw new GeneralSecurityException();
         SharedPreferences.Editor save=prefs.edit().putString("pcPin",pin)
             .putBoolean("personalMode",true).putBoolean("useInternet",internet).putBoolean("qhd",high);
-        if(!internet)save.putBoolean("useRelay",relay).putString(relay?"personalRelay":"personalIP",address);
+        save.remove("personalIP").remove("personalRelay").remove("useRelay");
         if(route!=null){
             if(internet||relay||!(route.length==65 || ((route.length==66||route.length==82||route.length==98)&&route[65]==2))||route[0]!=7)throw new GeneralSecurityException();
             save.putString("route",sealRoute(pin,route,1)).remove("returnPathUntil");
@@ -45,6 +45,12 @@ final class PersonalIdentity {
         byte[] sealed=cipher.doFinal(route,offset,route.length-offset);
         byte[] blob=ByteBuffer.allocate(12+sealed.length).put(cipher.getIV()).put(sealed).array();
         return Base64.encodeToString(blob,Base64.NO_WRAP);
+    }
+    static void updateRoute(SharedPreferences prefs,String pin,byte[] route)throws Exception{
+        if(!pin.equals(prefs.getString("pcPin",""))||!(route.length==81||route.length==97)||route[64]!=2)
+            throw new GeneralSecurityException();
+        if(!prefs.edit().putString("route",sealRoute(pin,route,0)).remove("directHost").remove("returnPathUntil").commit())
+            throw new IOException();
     }
     static void updateHome(SharedPreferences prefs,String code)throws Exception{
         String pin=prefs.getString("pcPin","");
@@ -91,7 +97,7 @@ final class PersonalIdentity {
         if(!edit.commit())throw new IOException("无法保存直连地址");
     }
     static void forget(SharedPreferences prefs){
-        prefs.edit().remove("pcPin").remove("personalRelay").remove("personalIP").remove("useRelay")
+        prefs.edit().remove("lanOnly").remove("pcPin").remove("personalRelay").remove("personalIP").remove("useRelay")
             .remove("useInternet").remove("route").remove("directHost").remove("wake").remove("returnPathUntil").apply();
     }
 }
